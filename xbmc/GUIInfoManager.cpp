@@ -1457,6 +1457,7 @@ const infomap player_process[] = {{"videodecoder", PLAYER_PROCESS_VIDEODECODER},
                                   {"amlogic.video.fps.info", PLAYER_PROCESS_AML_VIDEO_FPS_INFO },
                                   {"amlogic.video.fps.drop", PLAYER_PROCESS_AML_VIDEO_FPS_DROP },
                                   {"video.vpmode", PLAYER_PROCESS_AML_VP_MODE },
+                                  {"amlogic.superscaler", PLAYER_PROCESS_AML_SUPER_SCALER },
                                   
                                   {"av.change", PLAYER_PROCESS_AV_CHANGE },
 

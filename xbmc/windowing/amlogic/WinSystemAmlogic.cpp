@@ -29,6 +29,7 @@
 #include "settings/Settings.h"
 #include "settings/SettingsComponent.h"
 #include "settings/lib/Setting.h"
+#include "settings/lib/SettingsManager.h"
 #include "guilib/DispResource.h"
 #include "utils/AMLUtils.h"
 #include "utils/PlaybackDiagnostics.h"
@@ -73,6 +74,27 @@ CWinSystemAmlogic::CWinSystemAmlogic()
   m_libinput->Start();
 }
 
+namespace
+{
+void SetVideoSuperScaler(bool enable)
+{
+  CLog::Log(LOGINFO, "CWinSystemAmlogic: video super scaler {}", enable ? "on" : "off");
+  // The video layer re-plans its scaler only on a frame geometry change or when
+  // asked to, so ask for it when the settings changed: it then shows on the next
+  // frame.
+  if (aml_super_scaler_set_enabled(enable))
+    CSysfsPath("/sys/class/video/force_property_change", 1);
+}
+
+// Apply the saved value: at startup and whenever a profile's settings load
+// (loading does not report changed values). Off writes nothing unless Kodi has a
+// recipe applied, so values set elsewhere, e.g. by autostart.sh, stay.
+void ApplySavedVideoSuperScaler(const CSettings& settings)
+{
+  SetVideoSuperScaler(settings.GetBool(CSettings::SETTING_COREELEC_AMLOGIC_SUPERSCALER));
+}
+} // namespace
+
 bool CWinSystemAmlogic::InitWindowSystem()
 {
   return InitWindowSystem({});
@@ -94,6 +116,12 @@ bool CWinSystemAmlogic::InitWindowSystem(CAMLSession::DisplayRequest display)
      CLog::Log(LOGDEBUG, "CWinSystemAmlogic::InitWindowSystem -- disabling noise reduction");
      CSysfsPath("/sys/module/di/parameters/nr2_en", 0);
   }
+
+  aml_super_scaler_recover();
+  ApplySavedVideoSuperScaler(*settings);
+  settings->GetSettingsManager()->RegisterCallback(
+      this, {CSettings::SETTING_COREELEC_AMLOGIC_SUPERSCALER});
+  settings->GetSettingsManager()->RegisterSettingsHandler(this);
 
   m_nativeDisplay = EGL_DEFAULT_DISPLAY;
 
@@ -135,8 +163,31 @@ bool CWinSystemAmlogic::DestroyWindowSystem()
 {
   if (!RetireNativeTransactions())
     return false;
+  if (const auto component = CServiceBroker::GetSettingsComponent())
+  {
+    if (const auto settings = component->GetSettings())
+    {
+      settings->GetSettingsManager()->UnregisterSettingsHandler(this);
+      settings->GetSettingsManager()->UnregisterCallback(this);
+    }
+  }
   m_dolbyVisionAML.reset();
   return true;
+}
+
+void CWinSystemAmlogic::OnSettingChanged(const std::shared_ptr<const CSetting>& setting)
+{
+  if (setting && setting->GetId() == CSettings::SETTING_COREELEC_AMLOGIC_SUPERSCALER)
+    SetVideoSuperScaler(std::static_pointer_cast<const CSettingBool>(setting)->GetValue());
+}
+
+void CWinSystemAmlogic::OnSettingsLoaded()
+{
+  if (const auto component = CServiceBroker::GetSettingsComponent())
+  {
+    if (const auto settings = component->GetSettings())
+      ApplySavedVideoSuperScaler(*settings);
+  }
 }
 
 bool CWinSystemAmlogic::CreateNativeWindow(const std::string& name,

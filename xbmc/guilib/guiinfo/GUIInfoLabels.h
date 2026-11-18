@@ -860,6 +860,8 @@ static constexpr unsigned int SYSTEM_LOCALE = 1012;
 #define PLAYER_PROCESS_AML_DV_BACKEND_AVAILABLE (PLAYER_PROCESS + 139)
 
 #define PLAYER_PROCESS_AV_CHANGE (PLAYER_PROCESS + 140)
+// "VSS" while the video super scaler setting applies a recipe to the shown video
+#define PLAYER_PROCESS_AML_SUPER_SCALER (PLAYER_PROCESS + 141)
 
 #define PLAYER_PROCESS_RENDER_PTS (PLAYER_PROCESS + 150)
 

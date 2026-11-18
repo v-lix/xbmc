@@ -204,6 +204,29 @@ unsigned int aml_dv_dolby_vision_mode();
 void aml_dv_open(StreamHdrType hdrType, unsigned int bitDepth, AVColorPrimaries colorPrimaries = AVCOL_PRI_UNSPECIFIED, bool swDecoded = false, std::shared_ptr<const void> session = {}, StreamHdrType originalSourceHdrType = StreamHdrType::HDR_TYPE_NONE, bool startupBlackout = false);
 void aml_dv_close();
 bool aml_dv_playback_active();
+// Video super scaler setting. Kodi writes the scaler settings only while a recipe
+// applies to the shown video (it is upscaled 1.4x or more) and puts the values it
+// replaced back afterwards; for other video it writes nothing.
+// At startup: put back what an earlier Kodi run left applied.
+void aml_super_scaler_recover();
+// The setting on or off. On applies the recipe of the video being shown; off puts
+// the replaced values back. Returns true when the hardware settings changed, so
+// the caller has the video layer re-plan.
+bool aml_super_scaler_set_enabled(bool enabled);
+// The shown video's scale factor, min(display width / video width, display height
+// / video height), or 0 when the recipes do not apply (3D, rotated video). With
+// the setting on, chooses and writes the upscaling recipe. Returns true when the
+// hardware settings changed, so the caller has the video layer re-plan.
+bool aml_super_scaler_apply(float scale);
+// The video closed: its recipe, if any, ends (the replaced values are put back).
+void aml_super_scaler_video_closed();
+// Called for every decoded picture: due follow-up work (a release that did not finish, a
+// peaking check after a recipe write), at most once a second for retries.
+// Returns true when the hardware settings changed, so the caller has the video
+// layer re-plan.
+bool aml_super_scaler_tick();
+// Whether Kodi's super scaler settings are on the hardware now.
+bool aml_super_scaler_active();
 // Hold DV_MODE_ON_DEMAND's DV output across the decoder closes of a Blu-ray
 // disc session's segment swaps; false releases it (DV off if no decoder is open).
 void aml_dv_set_disc_hold(bool hold);

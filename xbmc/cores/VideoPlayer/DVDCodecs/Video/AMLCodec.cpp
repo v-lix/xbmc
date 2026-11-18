@@ -2744,6 +2744,8 @@ void CAMLCodec::CloseDecoderInternal()
     std::lock_guard<std::mutex> lock(m_presentationMutex);
     m_presentationActive = false;
   }
+  // no video shown: the super scaler recipe ends, before Dolby Vision does
+  aml_super_scaler_video_closed();
 
   SetPollDevice(-1);
 
@@ -3417,6 +3419,11 @@ CDVDVideoCodec::VCReturn CAMLCodec::GetPicture(VideoPicture& videoPicture)
     return CDVDVideoCodec::VC_NONE;
   if (!m_opened)
     return CDVDVideoCodec::VC_ERROR;
+
+  // video super scaler: due retries and checks (the video layer reports its
+  // geometry only when it changes)
+  if (aml_super_scaler_tick())
+    CSysfsPath("/sys/class/video/force_property_change", 1);
 
   if (!m_dvBackendPaused)
     aml_dv_backend_sample(m_dvSession, m_dvBackendEpoch, m_dvBackendSampleTime);
@@ -4145,6 +4152,23 @@ void CAMLCodec::SetVideoRect(const CRect &SrcRect, const CRect &DestRect, uint64
     dst_rect.y2 *= yscale;
   }
 
+  // video super scaler: the upscaling recipe follows how much the video is
+  // enlarged on the display (not for 3D or rotated video)
+  bool superScalerChanged = false;
+  {
+    const std::string videoStereoMode = m_processInfo.GetVideoStereoMode();
+    const bool flat = (m_guiStereoMode == RENDER_STEREO_MODE_OFF ||
+                       m_guiStereoMode == RENDER_STEREO_MODE_MONO) &&
+                      (videoStereoMode.empty() || videoStereoMode == "mono");
+    const bool upright =
+        am_private->video_rotation_degree == 0 || am_private->video_rotation_degree == 2;
+    float scale = 0.0f;
+    if (flat && upright && am_private->video_width > 0 && am_private->video_height > 0)
+      scale = std::min(dst_rect.Width() / am_private->video_width,
+                       dst_rect.Height() / am_private->video_height);
+    superScalerChanged = aml_super_scaler_apply(scale);
+  }
+
   if (m_guiStereoMode == RENDER_STEREO_MODE_MONO)
   {
     std::string videoStereoMode = m_processInfo.GetVideoStereoMode();
@@ -4233,6 +4257,9 @@ void CAMLCodec::SetVideoRect(const CRect &SrcRect, const CRect &DestRect, uint64
 
   CSysfsPath("/sys/class/video/axis", video_axis);
   CSysfsPath("/sys/class/video/screen_mode", screen_mode);
+  // the video layer re-plans its scaler only on a geometry change or when asked
+  if (superScalerChanged)
+    CSysfsPath("/sys/class/video/force_property_change", 1);
 
   // we only get called once gui has changed to something
   // that would show video playback, so show it.

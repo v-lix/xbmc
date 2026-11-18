@@ -8808,7 +8808,15 @@ msgctxt "#14295"
 msgid "4:4:4"
 msgstr ""
 
-#empty strings from id 143296 to 14297
+#: system/settings/settings.xml
+msgctxt "#14296"
+msgid "Video super scaler"
+msgstr ""
+
+#: system/settings/settings.xml
+msgctxt "#14297"
+msgid "Uses the super scaler in the device's video processor to give lower-resolution video a crisper picture. It only works when this device does the upscaling, so don't add modes that match the video's resolution to the whitelist."
+msgstr ""
 
 #. CoreELEC: Amlogic vsync-driven reference clock toggle
 #: system/settings/settings.xml

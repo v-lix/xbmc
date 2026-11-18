@@ -6883,12 +6883,12 @@ msgid "4:4:4"
 msgstr "4:4:4"
 
 msgctxt "#14296"
-msgid "Disable Dolby Vision support"
-msgstr "Dolby Vision-Unterstützung deaktivieren"
+msgid "Video super scaler"
+msgstr "Video-Superscaler"
 
 msgctxt "#14297"
-msgid "Use this option to disable Dolby Vision support if available."
-msgstr "Diese Option verwenden, um die Dolby Vision-Unterstützung zu deaktivieren, sofern verfügbar."
+msgid "Uses the super scaler in the device's video processor to give lower-resolution video a crisper picture. It only works when this device does the upscaling, so don't add modes that match the video's resolution to the whitelist."
+msgstr "Nutzt den Superscaler im Videoprozessor des Geräts, um Videos mit geringerer Auflösung ein klareres Bild zu geben. Wirkt nur, wenn dieses Gerät selbst hochskaliert. Modi mit der Auflösung des Videos daher nicht zu den \"Erlaubten Auflösungen\" hinzufügen."
 
 msgctxt "#14298"
 msgid "Use display vsync as playback reference clock"

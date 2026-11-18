@@ -490,6 +490,10 @@ void CSettingConditions::Initialize()
   m_simpleConditions.insert("have_amcodec");
   if (aml_get_cpufamily_id() == AML_G12B)
     m_simpleConditions.insert("have_g12b");
+  // the video super scaler setting: one super scaler core (core 0)
+  if (aml_get_cpufamily_id() == AML_G12A || aml_get_cpufamily_id() == AML_G12B ||
+      aml_get_cpufamily_id() == AML_SM1)
+    m_simpleConditions.insert("have_aml_super_scaler");
   if (aml_get_cpufamily_id() >= AML_G12A)
   {
     m_simpleConditions.insert("have_4k_gui");

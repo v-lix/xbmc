@@ -1906,6 +1906,557 @@ unsigned int aml_gui_dv_output_mode()
   return s_guiDvOutputMode.load(std::memory_order_relaxed);
 }
 
+namespace
+{
+// Upscaling recipes of the video super scaler setting, by scale factor. The main
+// scaler (PPS) does the whole scale; super scaler core 0 does not scale
+// (bypass_spscl0) but runs its peaking (gain 0x1400) and de-ring at 1:1 on the
+// result.
+enum class SuperScalerRecipe
+{
+  OFF, // below 1.4x, or no video: nothing written, the driver's own settings
+  DEFAULT_FILTER, // 1.4x to 2.12x, e.g. 1080p on 2160p, 720p on 1080p
+  CRISP_FILTER, // 2.12x and more, e.g. 720p, 576p and 480p on 2160p, 480p on 1080p
+};
+
+// Main scaler table for CRISP_FILTER: 4 taps, 33 phases (mirrored for the rest),
+// 8-bit taps summing to 128, the two inner taps unsigned 0..128 (values outside
+// that range break the picture). The driver's Catmull-Rom table moved a quarter of
+// the way toward a spline fitted by least squares on DIV2K for 2x to 4x. Further
+// toward the spline the picture gets crisper, but smooth gradients and soft edges
+// get a pattern repeating once per source pixel (bands, stair steps), because only
+// Catmull-Rom reproduces smooth curves exactly; at a quarter it is not visible.
+constexpr unsigned int SUPER_SCALER_CRISP_TABLE[33] = {
+    0x00800000, 0x007f0100, 0xff7f0200, 0xfe7f0300,
+    0xfc7f0500, 0xfc7e0600, 0xfa7e0800, 0xfa7d0900,
+    0xf97c0b00, 0xf87c0dff, 0xf87a0fff, 0xf77911ff,
+    0xf67912ff, 0xf67715fe, 0xf67517fe, 0xf6721afe,
+    0xf4731cfd, 0xf4711efd, 0xf46e21fd, 0xf46c24fc,
+    0xf46927fc, 0xf46829fb, 0xf4652cfb, 0xf46230fa,
+    0xf46032fa, 0xf45e35f9, 0xf45c38f8, 0xf4583cf8,
+    0xf5553ef8, 0xf55441f6, 0xf55144f6, 0xf54d48f6,
+    0xf54b4bf5,
+};
+
+constexpr const char* AMVIDEO_PARAMS = "/sys/module/amvideo/parameters/";
+// Words in each amvideo test_pps_*_coef array (the kernel's PPS_COEF_NUM): a
+// header of two and up to 66 coefficients, all of which the main scaler may use.
+// The two arrays share one length, the number of words last written to either,
+// and read back only that many: a shorter read back cannot be saved whole.
+constexpr size_t PPS_COEF_WORDS = 68;
+// amvideo scaler path 5 (CORE0_AFTER_PPS): super scaler core 0 after the main
+// scaler, so its tools work on the scaled picture at the output size
+constexpr const char* SCALER_PATH_SR_AFTER_PPS = "5";
+// The amvideo parameters a recipe writes, in that order (put back in reverse).
+constexpr const char* SUPER_SCALER_PARAMS[] = {
+    "scaler_path_sel",  "test_pps_h_coef",        "test_pps_v_coef",
+    "force_pps_hcoef_update", "force_pps_vcoef_update", "bypass_spscl0",
+    "super_scaler",
+};
+
+// The super scaler core 0 fields a recipe writes: VPU register, first bit, bit
+// count. Read through debugfs aml_reg (no sysfs reads them back), written
+// through amvecm pq_reg_rw, which writes this core only (the amvecm "sr"
+// commands switch core 1 as well).
+struct SuperScalerField
+{
+  const char* name;
+  unsigned int reg;
+  unsigned int bit;
+  unsigned int bits;
+  unsigned int recipeValue;
+};
+constexpr SuperScalerField SUPER_SCALER_FIELDS[] = {
+    {"sr0_peaking", 0x3e27, 1, 1, 1}, // SRSHARP0_PK_NR_ENABLE: peaking on
+    {"sr0_gain", 0x3e22, 0, 32, 0x1400}, // SRSHARP0_PK_FINALGAIN_HP_BP; the driver's 0x1414 is too strong at 1:1
+    {"sr0_dering", 0x3e6b, 28, 3, 1}, // SRSHARP0_SR3_DERING_CTRL: de-ring on
+};
+constexpr unsigned int VPU_REG_BASE = 0xff900000; // G12A, G12B, SM1
+constexpr const char* AML_REG_PADDR = "/sys/kernel/debug/aml_reg/paddr";
+constexpr const char* PQ_REG_RW = "/sys/class/amvecm/pq_reg_rw";
+
+// Holds the saved values, one "name=value" line each, from just before the first
+// recipe until they are all back. It lives in /run, a tmpfs, so it lasts exactly
+// as long as the kernel values it describes: across Kodi restarts, until reboot.
+// A later Kodi run that finds it puts the values back at startup.
+constexpr const char* SUPER_SCALER_STATE = "/run/kodi-amlogic-superscaler";
+
+using SuperScalerValues = std::vector<std::pair<std::string, std::string>>;
+
+std::mutex g_superScalerMutex;
+bool g_superScalerEnabled = false; // g_superScalerMutex
+float g_superScalerScale = 0.0f; // g_superScalerMutex: the shown video's scale factor
+SuperScalerRecipe g_superScalerApplied = SuperScalerRecipe::OFF; // g_superScalerMutex
+// g_superScalerMutex: Kodi changed the hardware and g_superScalerSaved (and
+// SUPER_SCALER_STATE) hold what it replaced; true until all of it is back
+bool g_superScalerOwned = false;
+SuperScalerValues g_superScalerSaved; // g_superScalerMutex
+bool g_superScalerTableWarned = false; // g_superScalerMutex
+// g_superScalerMutex: the coefficient arrays were saved whole, so a recipe may
+// load the crisper filter's table into them
+bool g_superScalerTablesSaved = false;
+// g_superScalerMutex: check core 0's peaking enable once more after a recipe
+// write (a Dolby Vision PQ write queued for the next vsync can undo it), at
+// g_superScalerRecheckAt (steady clock milliseconds) or later
+bool g_superScalerRecheck = false;
+int64_t g_superScalerRecheckAt = 0;
+// steady clock milliseconds when aml_super_scaler_tick() has work, 0 for none
+std::atomic<int64_t> g_superScalerTickAt{0};
+// g_superScalerMutex: wait before the next try of a release that did not
+// finish, doubling up to a minute
+int64_t g_superScalerRetryMs = 1000;
+// g_superScalerOwned, read lock-free by the GUI: Kodi's settings are (at least
+// partly) on the hardware
+std::atomic<bool> g_superScalerActive{false};
+
+int64_t SuperScalerNowMs()
+{
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+// g_superScalerMutex held: aml_super_scaler_tick() has work in delayMs
+void SuperScalerTickIn(int64_t delayMs)
+{
+  const int64_t at = SuperScalerNowMs() + delayMs;
+  const int64_t current = g_superScalerTickAt.load();
+  if (current == 0 || at < current)
+    g_superScalerTickAt = at;
+}
+
+// g_superScalerMutex held
+void SuperScalerSetOwned(bool owned)
+{
+  g_superScalerOwned = owned;
+  g_superScalerActive = owned;
+}
+
+bool SuperScalerFamily()
+{
+  // G12A, G12B and SM1: one super scaler core (core 0) at these registers
+  const int family = aml_get_cpufamily_id();
+  return family == AML_G12A || family == AML_G12B || family == AML_SM1;
+}
+
+SuperScalerRecipe SuperScalerRecipeFor(float scale)
+{
+  if (!(scale >= 1.4f))
+    return SuperScalerRecipe::OFF;
+  if (scale < 2.12f)
+    return SuperScalerRecipe::DEFAULT_FILTER;
+  return SuperScalerRecipe::CRISP_FILTER;
+}
+
+bool SuperScalerWrite(const std::string& path, const std::string& value)
+{
+  CSysfsPath node(path);
+  if (!node.Exists())
+  {
+    CLog::Log(LOGWARNING, "AMLUtils: super scaler: {} is missing", path);
+    return false;
+  }
+  try
+  {
+    node.Set(value);
+    return true;
+  }
+  catch (const std::exception&)
+  {
+    CLog::Log(LOGWARNING, "AMLUtils: super scaler: {} refused '{}'", path, value);
+    return false;
+  }
+}
+
+// g_superScalerMutex held (the only user of the debugfs address register)
+std::optional<unsigned int> SuperScalerReadField(const SuperScalerField& field)
+{
+  const unsigned int address = VPU_REG_BASE + field.reg * 4;
+  if (!SuperScalerWrite(AML_REG_PADDR, StringUtils::Format("0x{:x}", address)))
+    return std::nullopt;
+  const auto read = CSysfsPath(AML_REG_PADDR).Get<std::string>();
+  unsigned int readAddress = 0;
+  unsigned int value = 0;
+  // "[0xff90f888] = 0x1414"; another reader in between shows another address
+  if (!read || std::sscanf(read->c_str(), "[0x%x] = 0x%x", &readAddress, &value) != 2 ||
+      readAddress != address)
+  {
+    CLog::Log(LOGWARNING, "AMLUtils: super scaler: cannot read register {:#x}", field.reg);
+    return std::nullopt;
+  }
+  if (field.bits == 32)
+    return value;
+  return (value >> field.bit) & ((1u << field.bits) - 1);
+}
+
+bool SuperScalerWriteField(const SuperScalerField& field, unsigned int value)
+{
+  if (field.bits == 32)
+    return SuperScalerWrite(PQ_REG_RW, StringUtils::Format("w {:x} {:x}", field.reg, value));
+  // bw: register, value, first bit and bit count, all hex
+  return SuperScalerWrite(PQ_REG_RW, StringUtils::Format("bw {:x} {:x} {:x} {:x}", field.reg,
+                                                         value, field.bit, field.bits));
+}
+
+// Whether the amvideo parameter holds SUPER_SCALER_CRISP_TABLE (it reads back
+// in decimal).
+bool SuperScalerTableLoaded(const std::string& param)
+{
+  const auto read = CSysfsPath(AMVIDEO_PARAMS + param).Get<std::string>();
+  if (!read)
+    return false;
+  const std::vector<std::string> values = StringUtils::Split(*read, ",");
+  if (values.size() != PPS_COEF_WORDS)
+    return false;
+  try
+  {
+    if (std::stoul(values[0]) != 4 || std::stoul(values[1]) != 33)
+      return false;
+    for (size_t i = 2; i < PPS_COEF_WORDS; ++i)
+    {
+      const size_t word = i - 2;
+      const unsigned long expected =
+          word < std::size(SUPER_SCALER_CRISP_TABLE) ? SUPER_SCALER_CRISP_TABLE[word] : 0;
+      if (std::stoul(values[i]) != expected)
+        return false;
+    }
+  }
+  catch (const std::exception&)
+  {
+    return false;
+  }
+  return true;
+}
+
+bool SuperScalerWriteState(const SuperScalerValues& values)
+{
+  std::string state;
+  for (const auto& [name, value] : values)
+    state += StringUtils::Format("{}={}\n", name, value);
+  const std::string temporary = std::string(SUPER_SCALER_STATE) + ".new";
+  std::ofstream file(temporary, std::ios::trunc);
+  file << state;
+  file.close();
+  if (!file || std::rename(temporary.c_str(), SUPER_SCALER_STATE) != 0)
+  {
+    std::remove(temporary.c_str());
+    return false;
+  }
+  return true;
+}
+
+// g_superScalerMutex held. Saves every value a recipe replaces, in memory and in
+// SUPER_SCALER_STATE; false (nothing saved) when any of them cannot be read or
+// the file cannot be written, since that value could not be put back then.
+bool SuperScalerSave()
+{
+  SuperScalerValues values;
+  bool tablesWhole = true;
+  for (const char* param : SUPER_SCALER_PARAMS)
+  {
+    const auto value = CSysfsPath(std::string(AMVIDEO_PARAMS) + param).Get<std::string>();
+    if (!value || value->empty() || value->find('\n') != std::string::npos)
+    {
+      CLog::Log(LOGWARNING, "AMLUtils: super scaler: cannot read {}", param);
+      return false;
+    }
+    const std::string name = param;
+    // the coefficient arrays only when whole; the recipes then leave them alone
+    if ((name == "test_pps_h_coef" || name == "test_pps_v_coef") &&
+        StringUtils::Split(*value, ",").size() != PPS_COEF_WORDS)
+      tablesWhole = false;
+    values.emplace_back(param, *value);
+  }
+  if (!tablesWhole)
+  {
+    values.erase(std::remove_if(values.begin(), values.end(),
+                                [](const auto& value) {
+                                  return value.first == "test_pps_h_coef" ||
+                                         value.first == "test_pps_v_coef";
+                                }),
+                 values.end());
+    CLog::Log(LOGINFO, "AMLUtils: super scaler: the coefficient arrays read back in part, "
+                       "the crisper filter is not used");
+  }
+  for (const SuperScalerField& field : SUPER_SCALER_FIELDS)
+  {
+    const auto value = SuperScalerReadField(field);
+    if (!value)
+      return false;
+    values.emplace_back(field.name, StringUtils::Format("{:x}", *value));
+  }
+  if (!SuperScalerWriteState(values))
+  {
+    CLog::Log(LOGWARNING, "AMLUtils: super scaler: cannot write {}", SUPER_SCALER_STATE);
+    return false;
+  }
+  g_superScalerSaved = std::move(values);
+  g_superScalerTablesSaved = tablesWhole;
+  return true;
+}
+
+// g_superScalerMutex held. Puts back the saved values; true when every one of
+// them is back, so the saved values can go.
+bool SuperScalerRestore(const SuperScalerValues& saved)
+{
+  bool ok = true;
+  bool forceBack = true;
+  // amvideo parameters in reverse order (the force flags before the arrays),
+  // then the core 0 fields
+  for (auto it = saved.rbegin(); it != saved.rend(); ++it)
+  {
+    for (const char* param : SUPER_SCALER_PARAMS)
+    {
+      if (it->first != param)
+        continue;
+      const bool force = it->first == "force_pps_hcoef_update" ||
+                         it->first == "force_pps_vcoef_update";
+      const bool array = it->first == "test_pps_h_coef" || it->first == "test_pps_v_coef";
+      // an array goes back only once both force flags are back: a flag left
+      // on would otherwise select the saved array, which on a stock driver is
+      // a header with zero coefficients, while the crisper table loaded now is
+      // a usable one
+      if (array && !forceBack)
+      {
+        ok = false;
+        continue;
+      }
+      const bool written = SuperScalerWrite(AMVIDEO_PARAMS + it->first, it->second);
+      if (force && !written)
+        forceBack = false;
+      ok = written && ok;
+    }
+  }
+  for (const SuperScalerField& field : SUPER_SCALER_FIELDS)
+  {
+    for (const auto& [name, value] : saved)
+    {
+      if (name != field.name)
+        continue;
+      unsigned long parsed = 0;
+      try
+      {
+        parsed = std::stoul(value, nullptr, 16);
+      }
+      catch (const std::exception&)
+      {
+        ok = false;
+        continue;
+      }
+      ok = SuperScalerWriteField(field, static_cast<unsigned int>(parsed)) && ok;
+    }
+  }
+  return ok;
+}
+
+// g_superScalerMutex held. Puts back what Kodi replaced, if anything. Returns
+// true when it wrote anything.
+bool SuperScalerRelease()
+{
+  if (!g_superScalerOwned)
+    return false; // nothing of Kodi's to undo: nothing is written
+  g_superScalerApplied = SuperScalerRecipe::OFF;
+  g_superScalerRecheck = false;
+  if (!SuperScalerRestore(g_superScalerSaved))
+  {
+    // the saved values stay, in memory and in the file, for another try after
+    // a second, then less often (or at the next video, setting change or Kodi
+    // start)
+    CLog::Log(LOGWARNING, "AMLUtils: super scaler: not every driver setting went back, "
+                          "trying again in {} s", g_superScalerRetryMs / 1000);
+    SuperScalerTickIn(g_superScalerRetryMs);
+    g_superScalerRetryMs = std::min<int64_t>(g_superScalerRetryMs * 2, 60000);
+    return true;
+  }
+  g_superScalerRetryMs = 1000;
+  SuperScalerSetOwned(false);
+  g_superScalerSaved.clear();
+  g_superScalerTablesSaved = false;
+  std::remove(SUPER_SCALER_STATE);
+  CLog::Log(LOGINFO, "AMLUtils: super scaler: off, driver settings put back");
+  return true;
+}
+
+// g_superScalerMutex held. Returns false when a write failed.
+bool SuperScalerWriteRecipe(SuperScalerRecipe recipe)
+{
+  const std::string params = AMVIDEO_PARAMS;
+  bool ok = SuperScalerWrite(params + "scaler_path_sel", SCALER_PATH_SR_AFTER_PPS);
+  bool crisp = false;
+  if (recipe == SuperScalerRecipe::CRISP_FILTER && g_superScalerTablesSaved)
+  {
+    // all 68 words, the rest zero, so the arrays keep their whole length
+    std::string table = "4,33";
+    for (size_t word = 0; word < PPS_COEF_WORDS - 2; ++word)
+      table += StringUtils::Format(
+          ",0x{:08x}",
+          word < std::size(SUPER_SCALER_CRISP_TABLE) ? SUPER_SCALER_CRISP_TABLE[word] : 0u);
+    crisp = SuperScalerWrite(params + "test_pps_h_coef", table) &&
+            SuperScalerWrite(params + "test_pps_v_coef", table) &&
+            SuperScalerTableLoaded("test_pps_h_coef") && SuperScalerTableLoaded("test_pps_v_coef");
+    if (crisp)
+    {
+      // both axes or neither
+      crisp = SuperScalerWrite(params + "force_pps_hcoef_update", "1") &&
+              SuperScalerWrite(params + "force_pps_vcoef_update", "1");
+    }
+    if (!crisp && !g_superScalerTableWarned)
+    {
+      // a table that did not load would leave the main scaler a stale one
+      CLog::Log(LOGWARNING, "AMLUtils: super scaler: the crisper filter did not load, using "
+                            "the default filter");
+      g_superScalerTableWarned = true;
+    }
+  }
+  if (!crisp)
+  {
+    ok = SuperScalerWrite(params + "force_pps_hcoef_update", "0") && ok;
+    ok = SuperScalerWrite(params + "force_pps_vcoef_update", "0") && ok;
+  }
+  ok = SuperScalerWrite(params + "bypass_spscl0", "1") && ok;
+  ok = SuperScalerWrite(params + "super_scaler", "1") && ok;
+  for (const SuperScalerField& field : SUPER_SCALER_FIELDS)
+    ok = SuperScalerWriteField(field, field.recipeValue) && ok;
+  return ok;
+}
+
+// g_superScalerMutex held. Returns true when the hardware settings changed, so
+// the video layer has to re-plan.
+bool SuperScalerSet(SuperScalerRecipe recipe)
+{
+  if (recipe == SuperScalerRecipe::OFF)
+    return SuperScalerRelease();
+  // the first recipe saves what it replaces; while saved values are still
+  // waiting to go back, they are the ones from before Kodi
+  if (!g_superScalerOwned)
+  {
+    if (!SuperScalerSave())
+    {
+      CLog::Log(LOGWARNING, "AMLUtils: super scaler: driver settings not saved, recipe not "
+                            "applied");
+      return false;
+    }
+    SuperScalerSetOwned(true);
+  }
+  // written on every re-plan, not only on a change: Dolby Vision sessions and
+  // other writers may have touched these since
+  if (!SuperScalerWriteRecipe(recipe))
+  {
+    CLog::Log(LOGWARNING, "AMLUtils: super scaler: recipe {} did not apply, driver settings "
+                          "back", static_cast<int>(recipe));
+    SuperScalerRelease();
+    return true;
+  }
+  g_superScalerRecheck = true;
+  g_superScalerRecheckAt = SuperScalerNowMs() + 250;
+  SuperScalerTickIn(250);
+  if (recipe == g_superScalerApplied)
+    return false;
+  CLog::Log(LOGINFO, "AMLUtils: super scaler: scale {:.2f}, recipe {}", g_superScalerScale,
+            static_cast<int>(recipe));
+  g_superScalerApplied = recipe;
+  return true;
+}
+} // namespace
+
+void aml_super_scaler_recover()
+{
+  if (!SuperScalerFamily())
+    return;
+  std::lock_guard<std::mutex> lock(g_superScalerMutex);
+  // values this run saved: they are its own to put back
+  if (g_superScalerOwned)
+    return;
+  std::ifstream file(SUPER_SCALER_STATE);
+  if (!file)
+    return;
+  SuperScalerValues saved;
+  std::string line;
+  while (std::getline(file, line))
+  {
+    const size_t equals = line.find('=');
+    if (equals == std::string::npos)
+      continue;
+    saved.emplace_back(line.substr(0, equals), line.substr(equals + 1));
+  }
+  file.close();
+  CLog::Log(LOGINFO, "AMLUtils: super scaler: putting back the driver settings an earlier run "
+                     "changed");
+  // SuperScalerRestore writes only the names it knows
+  g_superScalerSaved = std::move(saved);
+  SuperScalerSetOwned(true);
+  SuperScalerRelease();
+}
+
+bool aml_super_scaler_set_enabled(bool enabled)
+{
+  if (!SuperScalerFamily())
+    return false;
+  std::lock_guard<std::mutex> lock(g_superScalerMutex);
+  g_superScalerEnabled = enabled;
+  // on: the video being shown gets its recipe now (the video layer does not
+  // report its geometry again during steady playback); off: driver settings back
+  return SuperScalerSet(enabled ? SuperScalerRecipeFor(g_superScalerScale)
+                                : SuperScalerRecipe::OFF);
+}
+
+bool aml_super_scaler_apply(float scale)
+{
+  if (!SuperScalerFamily())
+    return false;
+  std::lock_guard<std::mutex> lock(g_superScalerMutex);
+  g_superScalerScale = scale;
+  return SuperScalerSet(g_superScalerEnabled ? SuperScalerRecipeFor(scale)
+                                             : SuperScalerRecipe::OFF);
+}
+
+void aml_super_scaler_video_closed()
+{
+  if (!SuperScalerFamily())
+    return;
+  std::lock_guard<std::mutex> lock(g_superScalerMutex);
+  g_superScalerScale = 0.0f;
+  SuperScalerSet(SuperScalerRecipe::OFF);
+}
+
+bool aml_super_scaler_tick()
+{
+  const int64_t at = g_superScalerTickAt.load(std::memory_order_relaxed);
+  if (at == 0 || SuperScalerNowMs() < at)
+    return false;
+  std::lock_guard<std::mutex> lock(g_superScalerMutex);
+  g_superScalerTickAt = 0;
+  const int64_t now = SuperScalerNowMs();
+  if (g_superScalerRecheck && g_superScalerApplied != SuperScalerRecipe::OFF &&
+      now < g_superScalerRecheckAt)
+  {
+    // woken early for other work: the check keeps its own time
+    SuperScalerTickIn(g_superScalerRecheckAt - now);
+  }
+  else if (g_superScalerRecheck && g_superScalerApplied != SuperScalerRecipe::OFF)
+  {
+    g_superScalerRecheck = false;
+    // the peaking enable is the first field; a Dolby Vision PQ write queued
+    // for the vsync after the recipe's can have undone it once
+    const SuperScalerField& peaking = SUPER_SCALER_FIELDS[0];
+    const auto value = SuperScalerReadField(peaking);
+    if (value && *value != peaking.recipeValue)
+    {
+      CLog::Log(LOGINFO, "AMLUtils: super scaler: peaking was switched off, on again");
+      SuperScalerWriteField(peaking, peaking.recipeValue);
+    }
+  }
+  // a release that did not finish
+  if (g_superScalerOwned && g_superScalerApplied == SuperScalerRecipe::OFF)
+    return SuperScalerRelease();
+  return false;
+}
+
+bool aml_super_scaler_active()
+{
+  return g_superScalerActive.load(std::memory_order_relaxed);
+}
+
 void aml_dv_open(StreamHdrType hdrType, unsigned int bitDepth, AVColorPrimaries colorPrimaries, bool swDecoded,
                  std::shared_ptr<const void> session, StreamHdrType originalSourceHdrType, bool startupBlackout)
 {
