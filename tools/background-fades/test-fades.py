@@ -65,8 +65,12 @@ struct Large { bool motion{false}; bool IsBackgroundMotion() const {return motio
 struct GUI { Large large; Large& GetLargeTextureManager(){return large;} };
 struct Gfx { float GetFPS() const {return 60;} };
 struct Window { Gfx gfx; Gfx& GetGfxContext(){return gfx;} };
-static Settings settings; static GUI gui; static Window window;
+struct CTimeUtils { static unsigned now; static unsigned GetFrameTime(){return now;} };
+unsigned CTimeUtils::now{0};
+struct Input { bool held{false}; bool IsKeyHeld() const {return held;} };
+static Settings settings; static GUI gui; static Window window; static Input input;
 struct CServiceBroker {
+ static Input& GetInputManager(){return input;}
  static Settings* GetSettingsComponent(){return &settings;}
  static GUI* GetGUI(){return &gui;}
  static Window* GetWinSystem(){return &window;}
@@ -84,6 +88,8 @@ FADING_TEXTURE
  std::vector<CFadingTexture*> m_fadingTextures;
  std::string m_currentTexture{"a"},m_currentFallback;
  std::optional<std::pair<std::string,bool>> m_pendingBackground;
+ bool m_pendingForLoad{false}; unsigned m_incomingSince{0};
+ bool WaitsForIncoming(unsigned) const;
  unsigned m_crossFadeTime{300},m_currentFadeTime{300},m_lastRenderTime{1};
  unsigned m_diffuseColor{0xffffffff},m_lastDiffuseColor{0xffffffff};
  int m_parentID{0}; Info m_info;
@@ -98,7 +104,7 @@ FADING_TEXTURE
 };
 '''.replace('FADING_TEXTURE', function(header, '  class CFadingTexture') + ';')
 code += function((root / 'xbmc/guilib/GUITexture.cpp').read_text(), 'bool CGUITexture::SetFileName(')
-for signature in ['void CGUIImage::SetFileName(', 'void CGUIImage::Process(',
+for signature in ['bool CGUIImage::WaitsForIncoming(', 'void CGUIImage::SetFileName(', 'void CGUIImage::Process(',
                   'bool CGUIImage::ProcessFading(', 'unsigned char CGUIImage::GetFadeLevel(',
                   'void CGUIImage::FreeTextures(']:
     code += '\n' + function(source, signature)
@@ -118,6 +124,24 @@ int main(){
  // A not-yet-visible incoming request may be replaced without keeping it.
  {CGUIImage i;i.SetFileName("missing");i.Process(17,dirty);i.SetFileName("last");
   assert(i.m_fadingTextures.size()==1&&!i.m_pendingBackground&&i.m_currentTexture=="last");}
+ // While a key is held, a background image still loading finishes first and only the
+ // latest selection is kept; the pair does not grow.
+ {const auto at=[&](CGUIImage& i,unsigned t){CTimeUtils::now=t;i.Process(t,dirty);};
+  input.held=true;
+  {CGUIImage i;at(i,1);i.SetFileName("slow");at(i,17);
+   for(const auto& name:{"c","d","last"}){i.SetFileName(name);assert(i.m_currentTexture=="slow"&&i.m_fadingTextures.size()==1);}
+   at(i,33);assert(i.m_currentTexture=="slow"&&i.m_pendingBackground->first=="last");
+   readyNames.insert("slow");for(unsigned t=49;t<=1025;t+=16){at(i,t);assert(i.m_fadingTextures.size()<=1);}
+   assert(i.m_currentTexture=="last"&&!i.m_pendingBackground);readyNames.erase("slow");}
+  // Released, or a load of 500 ms: the latest selection replaces it, as without the wait.
+  {CGUIImage i;at(i,1);i.SetFileName("slow");at(i,17);i.SetFileName("last");input.held=false;at(i,33);
+   assert(i.m_currentTexture=="last"&&!i.m_pendingBackground&&i.m_fadingTextures.size()==1);input.held=true;}
+  {CGUIImage i;at(i,1);i.SetFileName("slow");at(i,17);i.SetFileName("last");at(i,497);
+   assert(i.m_currentTexture=="slow");at(i,501);assert(i.m_currentTexture=="last"&&!i.m_pendingBackground);}
+  // Foreground artwork does not wait.
+  {CGUIImage i;i.m_texture->background=false;at(i,1);i.SetFileName("slow");at(i,17);i.SetFileName("last");
+   assert(i.m_currentTexture=="last"&&!i.m_pendingBackground);}
+  input.held=false;CTimeUtils::now=0;}
  // Pending cache policy is applied to its own image, not the active pair.
  {CGUIImage i;i.SetFileName("b");i.Process(17,dirty);i.SetFileName("last",false,false);
   assert(i.m_texture->cache);for(unsigned t=33;t<=401;t+=16)i.Process(t,dirty);
@@ -223,4 +247,4 @@ with tempfile.TemporaryDirectory(prefix='background-fades-') as temporary:
                     '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
                     str(path / 'test.cpp'), '-o', str(path / 'test')], check=True)
     subprocess.run([str(path / 'test')], check=True)
-print('PASS production fade methods: bounded pair for backgrounds and opaque images, no jump when opacity changes between images, latest selection, wait for the fade-in, reversals, readiness, cache policy, motion, retirement, compatibility and 2000 retargets')
+print('PASS production fade methods: bounded pair for backgrounds and opaque images, no jump when opacity changes between images, latest selection, wait for the fade-in, reversals, readiness, a held key, cache policy, motion, retirement, compatibility and 2000 retargets')

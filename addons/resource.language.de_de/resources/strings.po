@@ -18353,6 +18353,86 @@ msgctxt "#39379"
 msgid "{0} can no longer be used as an HRTF set. Choose one again in the settings."
 msgstr "{0} ist nicht mehr als HRTF-Satz verwendbar. In den Einstellungen erneut einen wählen."
 
+msgctxt "#39390"
+msgid "Custom scrolling when holding a key"
+msgstr "Angepasstes Scrollen bei gedrückter Taste"
+
+msgctxt "#39391"
+msgid "A held arrow key, also on a TV remote over HDMI-CEC, moves lists and panels at the speed and with the animation set below. Off: Kodi's own behaviour. Single presses are not changed."
+msgstr "Eine gedrückt gehaltene Pfeiltaste, auch auf einer TV-Fernbedienung über HDMI-CEC, bewegt Listen und Panels mit der unten eingestellten Geschwindigkeit und Animation. Aus: Kodis eigenes Verhalten. Einzelne Tastendrücke bleiben unverändert."
+
+msgctxt "#39392"
+msgid "Speed while holding"
+msgstr "Geschwindigkeit bei gedrückter Taste"
+
+msgctxt "#39393"
+msgid "Ramp up: start at the starting speed and speed up to the chosen speed over the ramp-up time. Fixed: move at the chosen speed from the start."
+msgstr "Beschleunigen: beginnt mit der Anfangsgeschwindigkeit und erreicht die gewählte Geschwindigkeit innerhalb der Beschleunigungsdauer. Fest: bewegt sich von Anfang an mit der gewählten Geschwindigkeit."
+
+msgctxt "#39394"
+msgid "Ramp up"
+msgstr "Beschleunigen"
+
+msgctxt "#39395"
+msgid "Fixed"
+msgstr "Fest"
+
+msgctxt "#39396"
+msgid "Items per second"
+msgstr "Einträge pro Sekunde"
+
+msgctxt "#39397"
+msgid "How fast lists and panels move while a key is held: the top speed when ramping up, or the speed when fixed. Default and Skin move one item every few whole frames, so they use the nearest such speed (at 60 Hz: 10, 12, 15, 20 or 30)."
+msgstr "Wie schnell sich Listen und Panels bei gedrückter Taste bewegen: die Höchstgeschwindigkeit beim Beschleunigen oder die feste Geschwindigkeit. Standard und Skin bewegen sich alle paar ganzen Bilder um einen Eintrag und nutzen daher die nächstliegende solche Geschwindigkeit (bei 60 Hz: 10, 12, 15, 20 oder 30)."
+
+msgctxt "#39398"
+msgid "{0:d} items/s"
+msgstr "{0:d} Einträge/s"
+
+msgctxt "#39399"
+msgid "Animation while holding"
+msgstr "Animation bei gedrückter Taste"
+
+msgctxt "#39400"
+msgid "Default: one item every few frames, scrolled as Kodi scrolls. Glide: lists move at an even speed and slow down gently when the key is let go. Skin: one item every few frames, each playing the skin's whole scroll animation while the next ones start."
+msgstr "Standard: alle paar Bilder ein Eintrag, gescrollt wie Kodi scrollt. Gleiten: Listen bewegen sich gleichmäßig und bremsen beim Loslassen sanft ab. Skin: alle paar Bilder ein Eintrag, jeder spielt die ganze Scroll-Animation des Skins, während die nächsten schon beginnen."
+
+msgctxt "#39401"
+msgid "Default"
+msgstr "Standard"
+
+msgctxt "#39402"
+msgid "Glide"
+msgstr "Gleiten"
+
+msgctxt "#39403"
+msgid "Skin"
+msgstr "Skin"
+
+msgctxt "#39404"
+msgid "Ramp-up time"
+msgstr "Beschleunigungsdauer"
+
+msgctxt "#39405"
+msgid "How long a held key takes to speed up from the starting speed to the chosen speed. Default and Skin speed up in whole-frame steps, Glide evenly."
+msgstr "Wie lange eine gedrückte Taste braucht, um von der Anfangsgeschwindigkeit auf die gewählte Geschwindigkeit zu beschleunigen. Standard und Skin beschleunigen in ganzen Bildschritten, Gleiten gleichmäßig."
+
+msgctxt "#39406"
+msgid "Starting speed"
+msgstr "Anfangsgeschwindigkeit"
+
+msgctxt "#39407"
+msgid "The speed a held key starts at when ramping up. 10 is the default; a lower value starts more gently, as Kodi's own scrolling does with IR remotes. Default and Skin use the nearest speed of one item every few whole frames."
+msgstr "Die Geschwindigkeit, mit der eine gedrückte Taste beim Beschleunigen beginnt. Standard ist 10; ein niedrigerer Wert beginnt sanfter, wie Kodis eigenes Scrollen mit IR-Fernbedienungen. Standard und Skin nutzen die nächstliegende Geschwindigkeit von einem Eintrag alle paar ganzen Bilder."
+
+msgctxt "#39408"
+msgid "Faster in long lists"
+msgstr "Schneller in langen Listen"
+
+msgctxt "#39409"
+msgid "Let a held key speed up past the chosen speed in long lists, as Kodi's own scrolling does: at full speed it crosses the whole list in 7 seconds. This makes a difference from 7 times the chosen speed (140 rows at 20 items/s). Most posters only show once the list slows down."
+msgstr "Lässt eine gedrückte Taste in langen Listen über die gewählte Geschwindigkeit hinaus beschleunigen, wie Kodis eigenes Scrollen: Bei voller Geschwindigkeit wird die ganze Liste in 7 Sekunden durchlaufen. Wirkt ab dem Siebenfachen der gewählten Geschwindigkeit (140 Zeilen bei 20 Einträgen/s). Die meisten Poster erscheinen erst, wenn die Liste langsamer wird."
+
 msgctxt "#40000"
 msgid "Versions"
 msgstr "Versionen"

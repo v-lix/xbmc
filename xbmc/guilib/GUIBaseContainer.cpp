@@ -14,10 +14,12 @@
 #include "GUIListItemLayout.h"
 #include "GUIMessage.h"
 #include "ServiceBroker.h"
+#include "guilib/GUIAudioManager.h"
 #include "guilib/GUIComponent.h"
 #include "guilib/GUIListItem.h"
 #include "guilib/guiinfo/GUIInfoLabels.h"
 #include "guilib/listproviders/IListProvider.h"
+#include "input/InputManager.h"
 #include "input/actions/Action.h"
 #include "input/actions/ActionIDs.h"
 #include "input/keyboard/KeyIDs.h"
@@ -32,6 +34,8 @@
 #include "utils/XBMCTinyXML.h"
 #include "utils/XMLUtils.h"
 #include "utils/log.h"
+#include "windowing/GraphicContext.h"
+#include "windowing/WinSystem.h"
 
 #include <algorithm>
 #include <cmath>
@@ -160,8 +164,13 @@ void CGUIBaseContainer::Process(unsigned int currentTime, CDirtyRegionList &dirt
   // its first step. Retargets keep the existing scroller update policy.
   // A configured zero duration is represented by one millisecond. Keep its
   // existing clock update rather than adding an otherwise visible frame delay.
-  const bool startNextFrame =
-      m_scroller.IsScrolling() && !m_wasScrolling && m_scroller.GetDuration() > 1;
+  UpdateHoldGlide(currentTime);
+  UpdateHoldTick(currentTime);
+  UpdateSkinTweens(currentTime);
+  // A tick's tween is timed to the ticks: it starts at once.
+  const bool startNextFrame = m_scroller.IsScrolling() && !m_wasScrolling &&
+                              m_scroller.GetDuration() > 1 && !m_scroller.IsTracking() &&
+                              !m_tick.active;
   if (startNextFrame)
     MarkDirtyRegion();
   else
@@ -383,6 +392,7 @@ void CGUIBaseContainer::RenderItem(float posX, float posY, CGUIListItem *item, b
 
 bool CGUIBaseContainer::OnAction(const CAction &action)
 {
+  EndHoldFor(action);
   if (action.GetID() == KEY_UNICODE)
   {
     std::string letter;
@@ -409,14 +419,54 @@ bool CGUIBaseContainer::OnAction(const CAction &action)
          (m_orientation == HORIZONTAL && (action.GetID() == ACTION_MOVE_LEFT || action.GetID() == ACTION_MOVE_RIGHT))))
       { // action is held down - repeat a number of times
         float speed = std::min(1.0f, (float)(action.GetHoldTime() - HOLD_TIME_START) / (HOLD_TIME_END - HOLD_TIME_START));
-        unsigned int frameDuration = std::min(CTimeUtils::GetFrameTime() - m_lastHoldTime, 50u); // max 20fps
+        // The 50 ms limit keeps the first hold action (after the remote's repeat delay) from
+        // moving a burst of items. Once a glide runs, repeats come at the remote's own rate
+        // (CEC up to 500 ms apart): credit the real time between them, so every remote reaches
+        // the same speed.
+        const HoldScrollSetting hold = GetHoldScrollSetting();
+        const bool holding = hold.style == HoldScroll::GLIDE && m_glide.active;
+        const unsigned int creditCap = holding ? 600u : 50u;
+        unsigned int frameDuration =
+            std::min(CTimeUtils::GetFrameTime() - m_lastHoldTime, creditCap);
 
         // maximal scroll rate is at least 30 items per second, and at most (item_rows/7) items per second
         //  i.e. timed to take 7 seconds to traverse the list at full speed.
         // minimal scroll rate is at least 10 items per second
         float maxSpeed = std::max(frameDuration * 0.001f * 30, frameDuration * 0.001f * GetRows() / 7);
         float minSpeed = frameDuration * 0.001f * 10;
-        m_scrollItemsPerFrame += std::max(minSpeed, speed*maxSpeed); // accelerate to max speed
+        const float items = std::max(minSpeed, speed * maxSpeed);
+        if (hold.style != HoldScroll::OFF)
+        {
+          const unsigned int now = CTimeUtils::GetFrameTime();
+          if (hold.style == HoldScroll::GLIDE)
+          {
+            // Glide at the speed the user set (10-30 items per second, or the speed of a long
+            // list), reached over Kodi's ramp from the starting speed set (5-10 items per
+            // second) stretched to the ramp-up time set, or from the start. The first repeat
+            // moves one item, as a press does.
+            const float top = frameDuration * 0.001f * hold.itemsPerSecond;
+            const float start = frameDuration * 0.001f * hold.startPerSecond;
+            const float ramped =
+                std::min(1.0f, static_cast<float>(action.GetHoldTime() - HOLD_TIME_START) /
+                                   (hold.rampMs - HOLD_TIME_START));
+            const float granted =
+                !holding ? 1.0f : (hold.ramp ? std::max(start, ramped * top) : top);
+            const int direction =
+                (action.GetID() == ACTION_MOVE_LEFT || action.GetID() == ACTION_MOVE_UP) ? -1
+                                                                                         : 1;
+            GlideGrant(direction, granted, now, std::min(now - m_lastMoveTime, 150u),
+                       action.GetID(),
+                       0.001f * (hold.ramp ? hold.startPerSecond : hold.itemsPerSecond));
+          }
+          else
+            HoldTickRepeat(action, hold, now);
+          // Both play the move sound themselves, once per item they move the focus over.
+          CServiceBroker::GetInputManager().SetActionSoundHandled();
+          m_lastHoldTime = now;
+          m_lastMoveTime = now;
+          return true;
+        }
+        m_scrollItemsPerFrame += items; // accelerate to max speed
         m_lastHoldTime = CTimeUtils::GetFrameTime();
 
         if(m_scrollItemsPerFrame < 1.0f)//not enough hold time accumulated for one step
@@ -436,7 +486,13 @@ bool CGUIBaseContainer::OnAction(const CAction &action)
       {
         //if HOLD_TIME_START is reached we need
         //a sane initial value for calculating m_scrollItemsPerPage
-        m_lastHoldTime = CTimeUtils::GetFrameTime();
+        const unsigned int now = CTimeUtils::GetFrameTime();
+        // A press (not a hold) ends a hold and keeps the skin's tween.
+        if (m_glide.active)
+          EndHoldGlide();
+        m_tick = HoldTick();
+        m_lastHoldTime = now;
+        m_lastMoveTime = now;
         m_scrollItemsPerFrame = 0.0f;
         return CGUIControl::OnAction(action);
       }
@@ -752,6 +808,444 @@ bool CGUIBaseContainer::MoveUp(bool wrapAround)
 bool CGUIBaseContainer::MoveDown(bool wrapAround)
 {
   return true;
+}
+
+namespace
+{
+// Travel a glide keeps in hand beyond the next repeat, so a repeat that is a little late does
+// not slow it down
+constexpr float GLIDE_MARGIN_MS = 80;
+// A glide that stops slows down over at least this long (at most GLIDE_STOP_MAX_MS), so it
+// ends on a whole item. From a long list's speed it takes less time, not more than a page.
+constexpr float GLIDE_STOP_MS = 180;
+constexpr float GLIDE_STOP_MAX_MS = 400;
+
+// Fastest speed, in items per second, at which each tick moves one item. A faster list (one long
+// enough) moves more items per tick: more ticks would only cost more, and look no different.
+constexpr float HOLD_ONE_ITEM_SPEED = 30;
+
+// How long after the last repeat a held key counts as let go. For remotes that do not report
+// the release, the next repeat is overdue. For the others this only covers a lost release
+// (libCEC forgets a key after 500 ms), and a late or slow repeat must not end the hold. Until
+// the second repeat shows how often the remote repeats (a CEC adapter repeat rate can be
+// 250 ms, more than the first estimate), wait as for a lost release.
+float HoldOverdue(bool releaseReported, float interval, float lastGap)
+{
+  return releaseReported || lastGap == 0 ? std::max(2.5f * interval, 600.0f)
+                                         : 1.1f * std::max(interval, lastGap);
+}
+
+// How long after the last repeat a held key no longer moves the list on. Many TVs send no
+// release after a hold (libCEC then forgets the key without passing a release on), so the
+// missing repeat is the only sign the key was let go. A repeat that comes after all carries
+// the hold on.
+float HoldLate(float interval, float lastGap)
+{
+  return lastGap == 0 ? std::max(1.3f * interval, 200.0f) : 1.3f * std::max(interval, lastGap);
+}
+} // namespace
+
+CGUIBaseContainer::HoldScrollSetting CGUIBaseContainer::GetHoldScrollSetting() const
+{
+  HoldScrollSetting hold;
+  const auto settingsComponent = CServiceBroker::GetSettingsComponent();
+  if (!settingsComponent || !settingsComponent->GetSettings())
+    return hold;
+  const auto settings = settingsComponent->GetSettings();
+  if (!settings->GetBool(CSettings::SETTING_LOOKANDFEEL_SMOOTHHOLDSCROLL))
+    return hold;
+  switch (settings->GetInt(CSettings::SETTING_LOOKANDFEEL_HOLDSCROLLSTYLE))
+  {
+    case 1:
+      hold.style = HoldScroll::GLIDE;
+      break;
+    case 2:
+      hold.style = HoldScroll::SKIN;
+      break;
+    default:
+      hold.style = HoldScroll::DEFAULT;
+  }
+  hold.itemsPerSecond = static_cast<float>(
+      std::clamp(settings->GetInt(CSettings::SETTING_LOOKANDFEEL_HOLDSCROLLSPEED), 10, 30));
+  hold.ramp = settings->GetInt(CSettings::SETTING_LOOKANDFEEL_HOLDSCROLLMODE) == 0;
+  // As the hold path of Kodi: at full speed, 7 seconds for the whole list.
+  if (hold.ramp && settings->GetBool(CSettings::SETTING_LOOKANDFEEL_HOLDSCROLLLONGLISTS))
+    hold.itemsPerSecond = std::max(hold.itemsPerSecond, GetRows() / 7.0f);
+  hold.rampMs =
+      1000 * std::clamp(settings->GetInt(CSettings::SETTING_LOOKANDFEEL_HOLDSCROLLRAMPTIME), 3, 6);
+  hold.startPerSecond =
+      std::clamp(settings->GetInt(CSettings::SETTING_LOOKANDFEEL_HOLDSCROLLSTARTSPEED), 5, 10);
+  return hold;
+}
+
+void CGUIBaseContainer::HoldTickRepeat(const CAction& action,
+                                       const HoldScrollSetting& hold,
+                                       unsigned int now)
+{
+  const int direction =
+      (action.GetID() == ACTION_MOVE_LEFT || action.GetID() == ACTION_MOVE_UP) ? -1 : 1;
+  const auto& input = CServiceBroker::GetInputManager();
+  if (m_tick.active && m_tick.direction == direction)
+  {
+    // The repeats only keep the hold going: the ticks set the pace.
+    const float gap = std::clamp(static_cast<float>(now - m_tick.lastRepeat), 15.0f, 600.0f);
+    m_tick.interval = 0.75f * m_tick.interval + 0.25f * gap;
+    m_tick.lastGap = gap;
+    m_tick.lastRepeat = now;
+    m_tick.releaseReported = input.KeyReportsRelease();
+    return;
+  }
+  // The first repeat moves one item at once, as a press does. Then the focus moves one item
+  // every whole number of frames nearest the speed set (at 60 Hz: 6 frames for 10 items per
+  // second, 3 for 20, 2 for 30). Ramp up starts at the starting speed set and takes the same
+  // number of frames off the time between ticks at every tick (rounded to whole frames), so it
+  // reaches that speed when the key has been held for the ramp-up time set, as the glide does.
+  // From a starting speed below 10 the ticks follow the glide's own speed curve instead: taking
+  // the same step off such a long time would leave most of the speed-up to the last few ticks.
+  // So do they in a long list, where the speed goes on rising once the ticks are as close as
+  // they get.
+  const auto winSystem = CServiceBroker::GetWinSystem();
+  float fps = winSystem ? winSystem->GetGfxContext().GetFPS() : 60.0f;
+  if (!(fps >= 10))
+    fps = 60.0f;
+  m_tick = HoldTick();
+  m_tick.active = true;
+  m_tick.wholeTween = hold.style == HoldScroll::SKIN;
+  m_tick.direction = direction;
+  m_tick.actionId = action.GetID();
+  m_tick.frameMs = 1000.0f / fps;
+  m_tick.topFrames = std::max(
+      1.0f, std::round(fps / std::min(hold.itemsPerSecond, HOLD_ONE_ITEM_SPEED)));
+  m_tick.frames = hold.ramp ? std::max(m_tick.topFrames, std::round(fps / hold.startPerSecond))
+                            : m_tick.topFrames;
+  if (hold.ramp && m_tick.frames > m_tick.topFrames)
+  {
+    // Ticks n frames apart, n falling by the same step each tick from f0 to f1, take about
+    // (f0^2 - f1^2) / (2 * step) frames.
+    const float rampFrames =
+        std::max(500.0f, static_cast<float>(hold.rampMs) - action.GetHoldTime()) /
+        m_tick.frameMs;
+    m_tick.rampStep = (m_tick.frames * m_tick.frames - m_tick.topFrames * m_tick.topFrames) /
+                      (2 * rampFrames);
+    if (hold.startPerSecond < 10 || hold.itemsPerSecond > HOLD_ONE_ITEM_SPEED)
+    {
+      m_tick.startSpeed = static_cast<float>(hold.startPerSecond);
+      m_tick.topSpeed = hold.itemsPerSecond;
+      m_tick.rampMs = hold.rampMs;
+      m_tick.keyDown = now - action.GetHoldTime();
+    }
+  }
+  m_tick.lastTick = now;
+  m_tick.lastRepeat = now;
+  m_tick.interval = std::max(30.0f, static_cast<float>(std::min(now - m_lastMoveTime, 150u)));
+  m_tick.keyReleases = input.GetKeyReleaseCount();
+  m_tick.releaseReported = input.KeyReportsRelease();
+  if (m_tick.wholeTween)
+  {
+    float covered = 0;
+    constexpr int SAMPLES = 32;
+    for (int i = 0; i < SAMPLES; ++i)
+      covered += m_scroller.GetTweenProgress((i + 0.5f) / SAMPLES);
+    m_tick.tweenLag = std::max(0.05f, 1 - covered / SAMPLES);
+  }
+  if (!HoldTickMove(now))
+    m_tick = HoldTick();
+}
+
+bool CGUIBaseContainer::HoldTickMove(unsigned int now)
+{
+  int items = 1;
+  m_tick.itemMs = 0;
+  if (m_tick.startSpeed > 0)
+  {
+    const float ramped = static_cast<float>(now - m_tick.keyDown - HOLD_TIME_START) /
+                         (m_tick.rampMs - HOLD_TIME_START);
+    const float speed = std::clamp(ramped * m_tick.topSpeed, m_tick.startSpeed, m_tick.topSpeed);
+    m_tick.frames = std::max(m_tick.topFrames, 1000.0f / (m_tick.frameMs * speed));
+    if (speed > HOLD_ONE_ITEM_SPEED)
+    {
+      // The items due since the last tick (at most 100 ms, so a stalled GUI does not jump on).
+      m_tick.itemMs = 1000.0f / speed;
+      m_tick.due += std::min(now - m_tick.lastTick, 100u) / m_tick.itemMs;
+      items = std::max(1, static_cast<int>(m_tick.due));
+      m_tick.due = std::max(0.0f, m_tick.due - items);
+    }
+  }
+  // Schedule the next tick first, a whole number of frames from this tick's frame (counting
+  // from the frame itself, not from when it was due, so the ticks never drift against the
+  // frames).
+  const float frames = std::max(1.0f, std::round(m_tick.frames));
+  m_tick.tickMs = frames * m_tick.frameMs;
+  if (m_tick.itemMs == 0)
+    m_tick.itemMs = m_tick.tickMs;
+  m_tick.lastTick = now;
+  if (m_tick.startSpeed == 0)
+    m_tick.frames = std::max(m_tick.topFrames, m_tick.frames - m_tick.rampStep);
+
+  m_tickMoves = true;
+  int moved = 0;
+  while (moved < items && (m_tick.direction > 0 ? MoveDown(false) : MoveUp(false)))
+    ++moved;
+  m_tickMoves = false;
+  if (moved > 0)
+    CServiceBroker::GetGUI()->GetAudioManager().PlayActionSound(CAction(m_tick.actionId));
+  return moved == items;
+}
+
+void CGUIBaseContainer::UpdateHoldTick(unsigned int currentTime)
+{
+  if (!m_tick.active)
+    return;
+  // A released key, one whose next repeat is overdue, or a list that lost the focus ends the
+  // hold: the list finishes its last tween, and the next move is a press again.
+  if (!HasFocus() ||
+      CServiceBroker::GetInputManager().GetKeyReleaseCount() != m_tick.keyReleases ||
+      currentTime - m_tick.lastRepeat >
+          static_cast<unsigned int>(
+              HoldOverdue(m_tick.releaseReported, m_tick.interval, m_tick.lastGap)))
+  {
+    m_tick = HoldTick();
+    return;
+  }
+  // No tick while the next repeat is late: the key was probably let go.
+  if (currentTime - m_tick.lastRepeat >
+      static_cast<unsigned int>(HoldLate(m_tick.interval, m_tick.lastGap)))
+    return;
+  // A tick is due on the frame nearest its time (frame times are counted as differences: as a
+  // float, a frame time after days of uptime is too coarse for a tick interval).
+  if (static_cast<float>(currentTime - m_tick.lastTick) + m_tick.frameMs / 2 < m_tick.tickMs)
+    return;
+  if (!HoldTickMove(currentTime))
+    m_tick = HoldTick();
+}
+
+void CGUIBaseContainer::UpdateSkinTweens(unsigned int currentTime)
+{
+  if (m_skinTweens.parts.empty())
+    return;
+  // Something else took the scroller over (a press, a page jump): the list goes on from there.
+  if (!m_scroller.IsTracking())
+  {
+    m_skinTweens = SkinTweens();
+    return;
+  }
+  float left = 0;
+  auto& parts = m_skinTweens.parts;
+  for (auto part = parts.begin(); part != parts.end();)
+  {
+    const float elapsed = static_cast<float>(currentTime - part->start);
+    if (elapsed >= part->duration)
+    {
+      part = parts.erase(part);
+      continue;
+    }
+    left += part->step * (1 - m_scroller.GetTweenProgress(elapsed / part->duration));
+    ++part;
+  }
+  m_scroller.SetTrackValue(m_skinTweens.target - left);
+  if (parts.empty())
+  {
+    m_scroller.EndTrack();
+    m_skinTweens = SkinTweens();
+  }
+}
+
+void CGUIBaseContainer::GlideGrant(int direction,
+                                   float items,
+                                   unsigned int now,
+                                   unsigned int firstInterval,
+                                   int actionId,
+                                   float minSpeed)
+{
+  if (!m_glide.active || m_glide.direction != direction)
+  {
+    m_glide = HoldGlide();
+    m_glide.active = true;
+    m_glide.direction = direction;
+    m_glide.interval = std::max(30.0f, static_cast<float>(firstInterval));
+    m_glide.rate = items / m_glide.interval;
+    m_glide.lastUpdate = now;
+    m_glide.keyReleases = CServiceBroker::GetInputManager().GetKeyReleaseCount();
+    // A tap's tween still running in this direction: the glide starts where the list is and
+    // travels the rest of that tween first, so a quick second press neither jumps nor snaps.
+    if (m_layout && m_scroller.IsScrolling() && !m_scroller.IsTracking())
+    {
+      const float size = m_layout->Size(m_orientation);
+      const float target = m_scroller.GetTarget();
+      const float left = (target - m_scroller.GetValue()) * direction / size;
+      if (left > 0.01f)
+      {
+        m_scroller.TrackTo(target);
+        m_glide.tracking = true;
+        m_glide.trackTarget = target;
+        m_glide.trackStep = 0;
+        m_glide.position = -left;
+      }
+    }
+  }
+  else
+  {
+    const float gap =
+        std::clamp(static_cast<float>(now - m_glide.lastGrant), 15.0f, 600.0f);
+    m_glide.interval = 0.75f * m_glide.interval + 0.25f * gap;
+    m_glide.lastGap = gap;
+    m_glide.rate = 0.75f * m_glide.rate + 0.25f * items / gap;
+  }
+  m_glide.lastGrant = now;
+  // A repeat after all (it was only late): glide on from where the slow-down has got to.
+  m_glide.stopping = false;
+  m_glide.released = false;
+  m_glide.actionId = actionId;
+  m_glide.releaseReported = CServiceBroker::GetInputManager().KeyReportsRelease();
+  m_glide.goal += items;
+  // Travel at the rate the repeats grant items. Keep about 1.1 intervals of travel in hand
+  // so a repeat that comes a little late does not stop the glide; a larger or smaller
+  // backlog changes the speed gently, over 4 intervals.
+  const float backlog = m_glide.goal - m_glide.position;
+  // ... plus a margin, so a repeat that is only a little late does not slow the glide down.
+  const float wanted = m_glide.rate * (1.1f * m_glide.interval + GLIDE_MARGIN_MS);
+  // ... and never below the speed a hold starts with (minSpeed, items per ms).
+  m_glide.speed = std::max({minSpeed, 0.5f * m_glide.rate,
+                            m_glide.rate + (backlog - wanted) / (4 * m_glide.interval)});
+  MarkDirtyRegion();
+}
+
+void CGUIBaseContainer::UpdateHoldGlide(unsigned int currentTime)
+{
+  if (!m_glide.active)
+  {
+    // A glide that ended without EndHoldGlide (Reset) must not leave the scroller following
+    // a glide that no longer moves it (the Skin tweens move it themselves).
+    if (m_scroller.IsTracking() && m_skinTweens.parts.empty())
+      m_scroller.EndTrack();
+    return;
+  }
+  // The key was let go, its next repeat is overdue, or late (many TVs send no release after a
+  // hold): slow down to a stop on a whole item. A late repeat that comes after all glides on.
+  const unsigned int sinceGrant = currentTime - m_glide.lastGrant;
+  const float overdueMs = HoldOverdue(m_glide.releaseReported, m_glide.interval, m_glide.lastGap);
+  const bool overdue = sinceGrant > static_cast<unsigned int>(overdueMs);
+  if (!m_glide.released &&
+      (CServiceBroker::GetInputManager().GetKeyReleaseCount() != m_glide.keyReleases || overdue))
+  {
+    if (overdue)
+      CLog::Log(LOGDEBUG,
+                "CGUIBaseContainer::{} - control {}: no repeat for {} ms (release {})",
+                __FUNCTION__, GetID(), sinceGrant,
+                m_glide.releaseReported ? "lost" : "not reported");
+    else
+      CLog::Log(LOGDEBUG, "CGUIBaseContainer::{} - control {}: key released", __FUNCTION__,
+                GetID());
+    m_glide.released = true;
+    if (!m_glide.stopping)
+      BeginGlideStop();
+  }
+  else if (!m_glide.stopping &&
+           sinceGrant > static_cast<unsigned int>(HoldLate(m_glide.interval, m_glide.lastGap)))
+    BeginGlideStop();
+  const unsigned int dt = currentTime - m_glide.lastUpdate;
+  m_glide.lastUpdate = currentTime;
+  const float previous = m_glide.position;
+  if (m_glide.stopping)
+  {
+    // The speed falls to 0 along a smoothstep: it eases off first, then settles onto the item.
+    const float u =
+        m_glide.stopTime > 0
+            ? std::min(1.0f, static_cast<float>(currentTime - m_glide.stopStart) / m_glide.stopTime)
+            : 1.0f;
+    m_glide.position = m_glide.stopFrom +
+                       (m_glide.stopAt - m_glide.stopFrom) * u * (2 - 2 * u * u + u * u * u);
+  }
+  else
+    m_glide.position += m_glide.speed * dt;
+  if (dt > 0)
+    m_glide.moving = (m_glide.position - previous) / dt;
+  // Move the focus as soon as the glide enters an item: the scroller then reaches that item
+  // at the glide speed when the glide reaches it.
+  const int want = static_cast<int>(std::ceil(m_glide.position - 0.0001f));
+  bool moved = true;
+  const int steps = m_glide.steps;
+  while (moved && m_glide.steps < want)
+  {
+    m_glideMoves = true;
+    moved = m_glide.direction > 0 ? MoveDown(false) : MoveUp(false);
+    m_glideMoves = false;
+    if (moved)
+      m_glide.steps++;
+  }
+  // One sound, also for the several items per frame of a long list.
+  if (m_glide.steps > steps)
+    CServiceBroker::GetGUI()->GetAudioManager().PlayActionSound(CAction(m_glide.actionId));
+  if (!moved)
+  {
+    EndHoldGlide();
+    return;
+  }
+  if (m_glide.tracking && m_scroller.IsTracking() && m_layout)
+  {
+    // The last offset step started at glide position trackStep - 1 and ends at trackStep.
+    const float size = m_layout->Size(m_orientation);
+    const float maxLeft = m_glide.trackStep == 0 ? 1e6f : 1.0f;
+    const float left = std::min(maxLeft, std::max(0.0f, m_glide.trackStep - m_glide.position));
+    float value = m_glide.trackTarget - m_glide.direction * left * size;
+    // never move backwards (e.g. while a tap's tween was still ahead)
+    if ((value - m_scroller.GetValue()) * m_glide.direction < 0)
+      value = m_scroller.GetValue();
+    m_scroller.SetTrackValue(value);
+  }
+  // Once stopped on its item, a glide whose key was let go is over.
+  if (m_glide.stopping && m_glide.released && m_glide.position >= m_glide.stopAt)
+  {
+    EndHoldGlide();
+    return;
+  }
+  MarkDirtyRegion();
+}
+
+void CGUIBaseContainer::BeginGlideStop()
+{
+  // Stop on the first whole item at least GLIDE_STOP_MS away at half the speed (the distance
+  // a smoothstep slow-down covers), starting from the previous frame so no frame stands still.
+  const float speed = std::max(0.0f, m_glide.moving);
+  m_glide.stopping = true;
+  m_glide.stopStart = m_glide.lastUpdate;
+  m_glide.stopFrom = m_glide.position;
+  const float travel =
+      std::min(speed * GLIDE_STOP_MS / 2, std::max(3.0f, static_cast<float>(m_itemsPerPage)));
+  m_glide.stopAt = std::ceil(m_glide.position + travel - 0.0001f);
+  const float distance = m_glide.stopAt - m_glide.position;
+  m_glide.stopTime = distance > 0.0001f
+                         ? std::min(2 * distance / std::max(speed, 0.0001f), GLIDE_STOP_MAX_MS)
+                         : 0;
+}
+
+void CGUIBaseContainer::EndHoldGlide()
+{
+  if (!m_glide.active)
+    return;
+  // Granted items not reached yet are dropped: the focus is on the item the glide is in.
+  const HoldGlide glide = m_glide;
+  m_glide = HoldGlide();
+  if (!m_scroller.IsTracking() || !m_layout)
+    return;
+  const float size = m_layout->Size(m_orientation);
+  m_scroller.SettleTo(GetOffset() * size, std::max(0.0f, glide.moving) * size,
+                      CTimeUtils::GetFrameTime());
+}
+
+void CGUIBaseContainer::EndHoldFor(const CAction& action)
+{
+  switch (action.GetID())
+  {
+    case ACTION_MOVE_LEFT:
+    case ACTION_MOVE_RIGHT:
+    case ACTION_MOVE_UP:
+    case ACTION_MOVE_DOWN:
+      return;
+    default:
+      EndHoldGlide();
+      m_tick = HoldTick();
+  }
 }
 
 // scrolls the said amount
@@ -1256,17 +1750,86 @@ void CGUIBaseContainer::ScrollToOffset(int offset)
   int minOffset, maxOffset;
   if(GetOffsetRange(minOffset, maxOffset))
     offset = std::max(minOffset, std::min(offset, maxOffset));
+  // A page or letter jump, or a selected item, that comes before the hold has seen the release
+  // (or the next repeat overdue) is no part of it.
+  if (m_glide.active && !m_glideMoves)
+    EndHoldGlide();
+  if (!m_tickMoves)
+  {
+    m_tick = HoldTick();
+    m_skinTweens = SkinTweens();
+  }
   float size = (m_layout) ? m_layout->Size(m_orientation) : 10.0f;
   int range = ScrollCorrectionRange();
-  if (offset * size < m_scroller.GetValue() &&  m_scroller.GetValue() - offset * size > size * range)
-  { // scrolling up, and we're jumping more than 0.5 of a screen
-    m_scroller.SetValue((offset + range) * size);
+  if (m_glide.active)
+  {
+    if (!m_glide.tracking || offset * size != m_glide.trackTarget)
+    {
+      m_scroller.TrackTo(offset * size);
+      m_glide.tracking = true;
+      m_glide.trackTarget = offset * size;
+      m_glide.trackStep = m_glide.steps + 1;
+    }
   }
-  if (offset * size > m_scroller.GetValue() && offset * size - m_scroller.GetValue() > size * range)
-  { // scrolling down, and we're jumping more than 0.5 of a screen
-    m_scroller.SetValue((offset - range) * size);
+  else if (m_tickMoves && m_tick.wholeTween)
+  {
+    // Skin: every tick adds the skin's whole tween over its own step to those still running.
+    // A tween lasts as long as keeps the list on average ScrollCorrectionRange() items behind
+    // at this speed (at most the skin's duration), so the list moves on without a jolt per
+    // item and, when the ticks stop, slows down with the skin's tween.
+    const float target = offset * size;
+    if (m_skinTweens.parts.empty() || !m_scroller.IsTracking())
+    {
+      m_skinTweens = SkinTweens();
+      m_skinTweens.target = m_scroller.GetValue();
+    }
+    if (target != m_skinTweens.target)
+    {
+      const float duration =
+          std::max(m_tick.tickMs, std::min(range * m_tick.itemMs / m_tick.tweenLag,
+                                           static_cast<float>(m_scroller.GetDuration())));
+      const unsigned int now = CTimeUtils::GetFrameTime();
+      auto& parts = m_skinTweens.parts;
+      if (!parts.empty() && parts.back().start == now)
+        parts.back().step += target - m_skinTweens.target; // another item of the same tick
+      else
+        parts.push_back({now, duration, target - m_skinTweens.target});
+      m_skinTweens.target = target;
+      if (m_tick.itemMs < m_tick.tickMs)
+      {
+        // A long list moves several items per tick. Skip what would leave it more than twice
+        // the range behind, so the focused item stays in view.
+        float left = 0;
+        for (const auto& part : parts)
+        {
+          const float progress = std::min(1.0f, (now - part.start) / part.duration);
+          left += part.step * (1 - m_scroller.GetTweenProgress(progress));
+        }
+        if (std::abs(left) > 2 * range * size)
+        {
+          const float keep = 2 * range * size / std::abs(left);
+          for (auto& part : parts)
+            part.step *= keep;
+        }
+      }
+      m_scroller.TrackTo(target);
+    }
   }
-  m_scroller.ScrollTo(offset * size);
+  else
+  {
+    // Kodi's own scrolling, Default ticks included.
+    if (offset * size < m_scroller.GetValue() &&
+        m_scroller.GetValue() - offset * size > size * range)
+    { // scrolling up, and we're jumping more than 0.5 of a screen
+      m_scroller.SetValue((offset + range) * size);
+    }
+    if (offset * size > m_scroller.GetValue() &&
+        offset * size - m_scroller.GetValue() > size * range)
+    { // scrolling down, and we're jumping more than 0.5 of a screen
+      m_scroller.SetValue((offset - range) * size);
+    }
+    m_scroller.ScrollTo(offset * size);
+  }
   m_lastScrollStartTimer.StartZero();
   if (!m_wasReset)
   {
@@ -1373,6 +1936,9 @@ int CGUIBaseContainer::CorrectOffset(int offset, int cursor) const
 
 void CGUIBaseContainer::Reset()
 {
+  m_glide = HoldGlide();
+  m_tick = HoldTick();
+  m_skinTweens = SkinTweens();
   m_wasReset = true;
   m_items.clear();
   m_lastItem.reset();

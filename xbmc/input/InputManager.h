@@ -178,6 +178,27 @@ public:
    */
   bool IsControllerEnabled() const;
 
+  /*! \brief Whether the release of the key being handled will be reported (keyboard, a held
+   * CEC key) by OnKeyReleaseReported().
+   *
+   * Lists gliding on a held key stop when GetKeyReleaseCount() changes; for other keys they
+   * stop when the next repeat is overdue.
+   */
+  void SetKeyReportsRelease(bool reports) { m_keyReportsRelease = reports; }
+  bool KeyReportsRelease() const { return m_keyReportsRelease; }
+
+  /*! \brief A key whose release is reported was released */
+  void OnKeyReleaseReported() { m_keyReleaseCount++; }
+  unsigned int GetKeyReleaseCount() const { return m_keyReleaseCount; }
+
+  /*! \brief The control handling a held action plays its own move sounds */
+  void SetActionSoundHandled() { m_actionSoundHandled = true; }
+
+  /*! \brief Whether a key is held: from its first repeat (an action with a hold time) until
+   * its reported release, the next key, or 300 ms without a repeat
+   */
+  bool IsKeyHeld() const;
+
   /*! \brief Returns whether or not we can handle a given built-in command.
    *
    */
@@ -309,6 +330,13 @@ private:
 
   // Input state
   bool m_enableController = true;
+  bool m_keyReportsRelease = false;
+  unsigned int m_keyReleaseCount = 0;
+  bool m_actionSoundHandled = false;
+  bool m_keyHeld = false;
+  unsigned int m_keyHeldTime = 0;
+  unsigned int m_keyHeldReleases = 0;
+  void UpdateKeyHeld(const CAction& action);
 
   // Settings
   static const std::string SETTING_INPUT_ENABLE_CONTROLLER;
