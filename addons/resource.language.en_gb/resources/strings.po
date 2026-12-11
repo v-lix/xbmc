@@ -24747,6 +24747,119 @@ msgctxt "#39379"
 msgid "{0} can no longer be used as an HRTF set. Choose one again in the settings."
 msgstr ""
 
+#: system/settings/settings.xml
+msgctxt "#39390"
+msgid "Custom scrolling when holding a key"
+msgstr ""
+
+#. Description of setting with label #39390 "Custom scrolling when holding a key"
+#: system/settings/settings.xml
+msgctxt "#39391"
+msgid "A held arrow key, also on a TV remote over HDMI-CEC, moves lists and panels at the speed and with the animation set below. Off: Kodi's own behaviour. Single presses are not changed."
+msgstr ""
+
+#: system/settings/settings.xml
+msgctxt "#39392"
+msgid "Speed while holding"
+msgstr ""
+
+#. Description of setting with label #39392 "Speed while holding"
+#: system/settings/settings.xml
+msgctxt "#39393"
+msgid "Ramp up: start at the starting speed and speed up to the chosen speed over the ramp-up time. Fixed: move at the chosen speed from the start."
+msgstr ""
+
+#. Option of setting #39392 "Speed while holding"
+#: system/settings/settings.xml
+msgctxt "#39394"
+msgid "Ramp up"
+msgstr ""
+
+#. Option of setting #39392 "Speed while holding"
+#: system/settings/settings.xml
+msgctxt "#39395"
+msgid "Fixed"
+msgstr ""
+
+#: system/settings/settings.xml
+msgctxt "#39396"
+msgid "Items per second"
+msgstr ""
+
+#. Description of setting with label #39396 "Items per second"
+#: system/settings/settings.xml
+msgctxt "#39397"
+msgid "How fast lists and panels move while a key is held: the top speed when ramping up, or the speed when fixed. Default and Skin move one item every few whole frames, so they use the nearest such speed (at 60 Hz: 10, 12, 15, 20 or 30)."
+msgstr ""
+
+#. Value format of setting #39396 "Items per second", {0:d} is the number of items
+#: system/settings/settings.xml
+msgctxt "#39398"
+msgid "{0:d} items/s"
+msgstr ""
+
+#: system/settings/settings.xml
+msgctxt "#39399"
+msgid "Animation while holding"
+msgstr ""
+
+#. Description of setting with label #39399 "Animation while holding"
+#: system/settings/settings.xml
+msgctxt "#39400"
+msgid "Default: one item every few frames, scrolled as Kodi scrolls. Glide: lists move at an even speed and slow down gently when the key is let go. Skin: one item every few frames, each playing the skin's whole scroll animation while the next ones start."
+msgstr ""
+
+#. Option of setting #39399 "Animation while holding"
+#: system/settings/settings.xml
+msgctxt "#39401"
+msgid "Default"
+msgstr ""
+
+#. Option of setting #39399 "Animation while holding"
+#: system/settings/settings.xml
+msgctxt "#39402"
+msgid "Glide"
+msgstr ""
+
+#. Option of setting #39399 "Animation while holding"
+#: system/settings/settings.xml
+msgctxt "#39403"
+msgid "Skin"
+msgstr ""
+
+#: system/settings/settings.xml
+msgctxt "#39404"
+msgid "Ramp-up time"
+msgstr ""
+
+#. Description of setting with label #39404 "Ramp-up time"
+#: system/settings/settings.xml
+msgctxt "#39405"
+msgid "How long a held key takes to speed up from the starting speed to the chosen speed. Default and Skin speed up in whole-frame steps, Glide evenly."
+msgstr ""
+
+#: system/settings/settings.xml
+msgctxt "#39406"
+msgid "Starting speed"
+msgstr ""
+
+#. Description of setting with label #39406 "Starting speed"
+#: system/settings/settings.xml
+msgctxt "#39407"
+msgid "The speed a held key starts at when ramping up. 10 is the default; a lower value starts more gently, as Kodi's own scrolling does with IR remotes. Default and Skin use the nearest speed of one item every few whole frames."
+msgstr ""
+
+#: system/settings/settings.xml
+msgctxt "#39408"
+msgid "Faster in long lists"
+msgstr ""
+
+#. Description of setting with label #39408 "Faster in long lists"
+#: system/settings/settings.xml
+msgctxt "#39409"
+msgid "Let a held key speed up past the chosen speed in long lists, as Kodi's own scrolling does: at full speed it crosses the whole list in 7 seconds. This makes a difference from 7 times the chosen speed (140 rows at 20 items/s). Most posters only show once the list slows down."
+msgstr ""
+
 #. Dolby Vision RPU Conversion
 #: system/settings/settings.xml
 msgctxt "#39300"

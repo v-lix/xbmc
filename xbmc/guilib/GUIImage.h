@@ -98,6 +98,7 @@ protected:
   void FreeResourcesButNotAnims();
   unsigned char GetFadeLevel(unsigned int time) const;
   bool ProcessFading(CFadingTexture *texture, unsigned int frameTime, unsigned int currentTime, bool &changed);
+  bool WaitsForIncoming(unsigned int currentTime) const;
 
   /*!
    * \brief Update the diffuse color based on the current item infos
@@ -117,6 +118,8 @@ protected:
   std::string m_currentFallback;
   // Finish an active background transition before displaying the latest request.
   std::optional<std::pair<std::string, bool>> m_pendingBackground;
+  bool m_pendingForLoad = false; // m_pendingBackground waits for the incoming image to load
+  unsigned int m_incomingSince = 0;
 
   unsigned int m_crossFadeTime;
   unsigned int m_currentFadeTime;

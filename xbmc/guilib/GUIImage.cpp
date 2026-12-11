@@ -12,8 +12,10 @@
 #include "GUILargeTextureManager.h"
 #include "GUIMessage.h"
 #include "ServiceBroker.h"
+#include "input/InputManager.h"
 #include "settings/AdvancedSettings.h"
 #include "settings/SettingsComponent.h"
+#include "utils/TimeUtils.h"
 #include "utils/log.h"
 
 #include <algorithm>
@@ -231,6 +233,16 @@ void CGUIImage::Process(unsigned int currentTime, CDirtyRegionList &dirtyregions
   if (m_texture->Process(currentTime))
     MarkDirtyRegion();
 
+  // A selection waiting for the incoming image to load goes ahead once the key is released
+  // or the load takes too long, and replaces the image still loading, as without the wait.
+  if (m_pendingBackground && m_pendingForLoad && !m_texture->ReadyToRender() &&
+      !WaitsForIncoming(currentTime))
+  {
+    auto request = std::move(*m_pendingBackground);
+    m_pendingBackground.reset();
+    SetFileName(request.first, false, request.second);
+  }
+
   if (m_pendingBackground && (m_fadingTextures.empty() || !m_crossFadeTime))
   {
     auto request = std::move(*m_pendingBackground);
@@ -283,6 +295,15 @@ bool CGUIImage::ProcessFading(CGUIImage::CFadingTexture *texture, unsigned int f
   changed |= texture->m_texture->Process(currentTime);
 
   return true;
+}
+
+bool CGUIImage::WaitsForIncoming(unsigned int currentTime) const
+{
+  return m_crossFadeTime && !m_texture->GetFileName().empty() && !m_texture->ReadyToRender() &&
+         !m_texture->FailedToAlloc() && m_texture->IsBackgroundRequest() &&
+         currentTime - m_incomingSince < 500 &&
+         CServiceBroker::GetSettingsComponent()->GetAdvancedSettings()->m_guiLimitBackgroundFades &&
+         CServiceBroker::GetInputManager().IsKeyHeld();
 }
 
 bool CGUIImage::OnAction(const CAction &action)
@@ -414,6 +435,17 @@ void CGUIImage::SetFileName(const std::string& strFileName, bool setConstant, co
   if (setConstant)
     m_info.SetLabel(strFileName, "", GetParentID());
 
+  // While a key is held, a list can move its focus on every frame or two, faster than a
+  // background image loads. Replacing the incoming image while it loads would then show no
+  // new image until the key is released: let it finish, and retain only the latest selection
+  // as during a transition. This adds no layer to the transition.
+  if (strFileName != m_currentTexture && WaitsForIncoming(CTimeUtils::GetFrameTime()))
+  {
+    m_pendingBackground = std::make_pair(strFileName, useCache);
+    m_pendingForLoad = true;
+    return;
+  }
+
   // A transition runs until the outgoing image is gone and the current one is
   // at full strength.
   if (m_crossFadeTime && m_texture->ReadyToRender() && strFileName != m_currentTexture &&
@@ -428,6 +460,7 @@ void CGUIImage::SetFileName(const std::string& strFileName, bool setConstant, co
     // dissolves over an outgoing image at full strength and hides what is
     // behind both, where a third image would draw all of them see-through.
     m_pendingBackground = std::make_pair(strFileName, useCache);
+    m_pendingForLoad = false;
     return;
   }
   // Returning to the current incoming image also withdraws a queued selection.
@@ -459,6 +492,7 @@ void CGUIImage::SetFileName(const std::string& strFileName, bool setConstant, co
   { // texture is changing - attempt to load it, and save the name in m_currentTexture.
     // we'll check whether it loaded or not in Render()
     m_currentTexture = strFileName;
+    m_incomingSince = CTimeUtils::GetFrameTime();
     if (m_texture->SetFileName(m_currentTexture))
       MarkDirtyRegion();
   }
