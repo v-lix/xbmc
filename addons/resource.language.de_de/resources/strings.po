@@ -18214,12 +18214,12 @@ msgid "[B]A copy could not be saved.[/B] Check that there is free space on this 
 msgstr "[B]Es konnte keine Kopie gespeichert werden.[/B] Prüfen, ob auf diesem Gerät genug Speicherplatz frei ist."
 
 msgctxt "#39341"
-msgid "- LFE boost"
-msgstr "- LFE-Anhebung"
+msgid "- LFE level"
+msgstr "- LFE-Pegel"
 
 msgctxt "#39342"
-msgid "Boost low-frequency effects such as explosions in the headphone mix. Too much boost can lower the overall volume in loud scenes."
-msgstr "Tieffrequente Effekte wie Explosionen im Kopfhörermix verstärken. Zu viel Anhebung kann in lauten Szenen den Gesamtpegel senken."
+msgid "How loud the bass effects channel (explosions, rumble) plays against the bass of the other channels. +10 dB is how films are mixed, also with a Custom Room. Too much can lower the overall volume in loud scenes."
+msgstr "Wie laut der Tieftonkanal für Effekte (Explosionen, Grollen) gegenüber dem Bass der übrigen Kanäle spielt. Filme werden für +10 dB gemischt, auch mit eigenem Raum. Zu viel kann in lauten Szenen den Gesamtpegel senken."
 
 msgctxt "#39343"
 msgid "Binaural rendering for headphones"

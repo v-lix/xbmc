@@ -26,6 +26,7 @@ std::string Base()
   OmniphonyRenderChoices choices;
   choices.hrtf = "/storage/.kodi/userdata/omniphony/cache/kemar.sofa";
   choices.hrtfGrid = "/storage/.kodi/userdata/omniphony/cache/kemar-{khz}.grid";
+  choices.kemarGrid = "/storage/.kodi/userdata/omniphony/cache/built-in/kemar-{khz}.grid";
   return OmniphonyRenderYaml(choices, "/usr/lib/kodi/omniphony/b.so", -3.0);
 }
 
@@ -74,11 +75,16 @@ TEST(TestOmniphonyConfig, ValuesWinKeyByKeyAndListsWhole)
                                                "      rt60_s: 0.5\n"
                                                "    reflections: { level: 0.25 }\n"
                                                "    ear_gains: [1.0, 0.9]\n"
+                                               "    brir_room_level_db: -6\n"
+                                               "  binaural_lfe_gain_db: 4\n"
                                                "  decode_thread: true\n");
   ASSERT_EQ(merged.status, Status::Applied) << merged.reason;
   const std::string& y = merged.yaml;
   EXPECT_NE(y.find("  master_gain: -6.5\n"), std::string::npos) << y;
   EXPECT_EQ(y.find("master_gain: -3.00"), std::string::npos) << y;
+  EXPECT_NE(y.find("  binaural_lfe_gain_db: 4\n"), std::string::npos) << y;
+  EXPECT_EQ(y.find("binaural_lfe_gain_db: 10.0"), std::string::npos) << y;
+  EXPECT_NE(y.find("    brir_room_level_db: -6\n"), std::string::npos) << y;
   // Kodi's reverb merges key by key with the patch's.
   EXPECT_NE(y.find("    reverb:\n      enabled: true\n      level: 0.10\n      rt60_s: 0.5\n"
                    "      predelay_ms: 20\n"),
@@ -93,11 +99,13 @@ TEST(TestOmniphonyConfig, ValuesWinKeyByKeyAndListsWhole)
             std::string::npos)
       << y;
   EXPECT_NE(y.find("    hrtf_grid_cache:\n"), std::string::npos) << y;
+  EXPECT_NE(y.find("    kemar_grid_cache:\n"), std::string::npos) << y;
   EXPECT_TRUE(merged.decodeThreadSet);
   EXPECT_FALSE(merged.layoutSet);
   // The same files merge to the same text, so effective.yaml is not rewritten.
   EXPECT_EQ(Merge("render:\n  master_gain: -6.5\n  binaural:\n    reverb:\n      rt60_s: 0.5\n"
                   "    reflections: { level: 0.25 }\n    ear_gains: [1.0, 0.9]\n"
+                  "    brir_room_level_db: -6\n  binaural_lfe_gain_db: 4\n"
                   "  decode_thread: true\n")
                 .yaml,
             y);
@@ -147,6 +155,12 @@ TEST(TestOmniphonyConfig, RelativePathsStartInItsFolder)
   EXPECT_NE(merged.yaml.find("    hrtf_sofa_path: '/storage/hrtf/it''s.sofa'\n"), std::string::npos)
       << merged.yaml;
   EXPECT_EQ(merged.yaml.find("hrtf_grid_cache"), std::string::npos) << merged.yaml;
+  // The embedded set's grids are that set's, whichever set the listener names.
+  EXPECT_NE(
+      merged.yaml.find("    kemar_grid_cache:\n      path: "
+                       "'/storage/.kodi/userdata/omniphony/cache/built-in/kemar-{khz}.grid'\n"),
+      std::string::npos)
+      << merged.yaml;
   EXPECT_TRUE(merged.room.empty());
 }
 
@@ -155,6 +169,9 @@ TEST(TestOmniphonyConfig, WhatKodiOwnsIsRefused)
   for (const auto& [listener, what] : std::initializer_list<std::pair<const char*, const char*>>{
            {"render:\n  bridge_path: /x.so\n", "render.bridge_path"},
            {"render:\n  osc_port: 9000\n", "render.osc_port"},
+           {"render:\n  osc_bind: 0.0.0.0\n", "render.osc_bind"},
+           {"render:\n  remote_control_port: 9443\n", "remote control"},
+           {"render:\n  remote_control_bind: 0.0.0.0\n", "render.remote_control_bind"},
            {"render:\n  adaptive_resampling_band: 3\n", "render.adaptive_resampling_band"},
            {"render:\n  speaker_layout: x.yaml\n", "current_layout instead"},
            {"render:\n  virtual_bed: x\n", "legacy"},
@@ -165,6 +182,8 @@ TEST(TestOmniphonyConfig, WhatKodiOwnsIsRefused)
            {"render:\n  binaural:\n    head_tracking: { enabled: true }\n", "head tracker"},
            {"render:\n  binaural:\n    brir_head_tracking: true\n", "head tracker"},
            {"render:\n  binaural:\n    hrtf_grid_cache: { path: /x }\n", "Kodi's"},
+           {"render:\n  binaural:\n    kemar_grid_cache: { path: /x }\n",
+            "render.binaural.kemar_grid_cache: where the HRIR grid is kept is Kodi's"},
            {"render:\n  binaural:\n    hrtf_sofa_path: smb://nas/x.sofa\n", "local path"},
            {"render:\n  binaural:\n    hrtf_sofa_path: [a]\n", "must be a path"},
            {"global:\n  loglevel: debug\n", "render:"},

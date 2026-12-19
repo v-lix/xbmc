@@ -4205,11 +4205,11 @@
         </setting>
         <setting id="audiooutput.omniphonylfe" type="number" label="39341" help="39342">
           <level>2</level>
-          <default>0</default>
+          <default>10</default>
           <constraints>
-            <minimum>0</minimum>
+            <minimum>-20</minimum>
             <step>0.5</step>
-            <maximum>10</maximum>
+            <maximum>15</maximum>
           </constraints>
           <dependencies>
             <dependency type="enable" setting="audiooutput.omniphony" operator="is">true</dependency>

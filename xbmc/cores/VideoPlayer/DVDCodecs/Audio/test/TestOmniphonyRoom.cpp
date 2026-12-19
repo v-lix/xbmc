@@ -159,6 +159,35 @@ TEST(TestOmniphonyRoom, WithoutARoomTheHeadModelIsAsBefore)
   EXPECT_NE(yaml.find("    diffuse_field_eq: true\n"), std::string::npos) << yaml;
 }
 
+TEST(TestOmniphonyRoom, EveryResponseStartsOnTheKeptEmbeddedGrid)
+{
+  const std::string kept = "    kemar_grid_cache:\n"
+                           "      path: '/storage/.kodi/userdata/omniphony/cache/built-in/"
+                           "kemar-{khz}.grid'\n"
+                           "      diffuse_field_eq: true\n";
+  OmniphonyRenderChoices choices;
+  EXPECT_EQ(OmniphonyRenderYaml(choices, "/b.so", -3.0).find("kemar_grid_cache"),
+            std::string::npos);
+
+  choices.kemarGrid = "/storage/.kodi/userdata/omniphony/cache/built-in/kemar-{khz}.grid";
+  // The built-in set, the listener's set and a room: each starts on it, with
+  // the equalisation the session renders with.
+  std::string yaml = OmniphonyRenderYaml(choices, "/b.so", -3.0);
+  EXPECT_NE(yaml.find("    hrir_source: saf\n" + kept), std::string::npos) << yaml;
+  EXPECT_NE(yaml.find("\n    diffuse_field_eq: true\n"), std::string::npos) << yaml;
+  choices.hrtf = "/storage/.kodi/userdata/omniphony/cache/kemar.sofa";
+  choices.hrtfGrid = "/storage/.kodi/userdata/omniphony/cache/kemar-{khz}.grid";
+  yaml = OmniphonyRenderYaml(choices, "/b.so", -3.0);
+  EXPECT_NE(yaml.find("      path: '/storage/.kodi/userdata/omniphony/cache/kemar-{khz}.grid'\n"
+                      "      diffuse_field_eq: true\n" +
+                      kept),
+            std::string::npos)
+      << yaml;
+  choices.room = "/storage/.kodi/userdata/omniphony/cache/bbcrdlr_systemG.room";
+  yaml = OmniphonyRenderYaml(choices, "/b.so", -3.0);
+  EXPECT_NE(yaml.find("bbcrdlr_systemG.room'\n" + kept), std::string::npos) << yaml;
+}
+
 TEST(TestOmniphonyRoom, TheSameChoicesWriteTheSameConfig)
 {
   // What a rate re-open relies on: the config is written again from the
@@ -175,7 +204,12 @@ TEST(TestOmniphonyRoom, TheSameChoicesWriteTheSameConfig)
   EXPECT_NE(yaml.find("room_width_m: 6.00"), std::string::npos) << yaml;
   EXPECT_NE(yaml.find("    reverb:\n      enabled: true\n      level: 0.35\n"), std::string::npos)
       << yaml;
-  EXPECT_NE(yaml.find("gain_db: 6.0 }"), std::string::npos) << yaml;
+  EXPECT_NE(yaml.find("\n  binaural_lfe_gain_db: 6.0\n"), std::string::npos) << yaml;
+  // The level is the LFE's own, not a gain on its direct route.
+  EXPECT_NE(yaml.find("name: LFE, coord_mode: cartesian, x: 0, y: 1, z: 0, spatialize: false }"),
+            std::string::npos)
+      << yaml;
+  EXPECT_EQ(yaml.find(", gain_db"), std::string::npos) << yaml;
 }
 
 TEST(TestOmniphonyRoom, ReadsWhatARoomSetHolds)
