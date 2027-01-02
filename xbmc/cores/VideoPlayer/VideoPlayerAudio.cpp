@@ -980,20 +980,16 @@ bool CVideoPlayerAudio::ProcessDecoderOutput(DVDAudioFrame &audioframe)
     m_rendererPending = false;
     m_rendererFailures = 0;
     audioframe.hasDownmix = false;
+    // LAV: Initialize discontinuity fields
+    // (passthrough and Omniphony codecs set these, FFmpeg decoders don't)
+    audioframe.hasDiscontinuity = false;
+    audioframe.discontinuityCorrection = 0.0;
 
     m_pAudioCodec->GetData(audioframe);
 
     if (audioframe.nb_frames == 0)
     {
       return false;
-    }
-
-    // LAV: Initialize discontinuity fields for non-passthrough audio
-    // (passthrough codec sets these, FFmpeg decoders don't)
-    if (m_lavStylePcmSyncEnabled && !audioframe.passthrough)
-    {
-      audioframe.hasDiscontinuity = false;
-      audioframe.discontinuityCorrection = 0.0;
     }
 
     audioframe.hasTimestamp = true;
@@ -1129,8 +1125,9 @@ bool CVideoPlayerAudio::ProcessDecoderOutput(DVDAudioFrame &audioframe)
       double inputPts = audioframe.pts;
       bool inputPtsValid = IsValidPts(inputPts);
 
-      // Handle resync on first valid PTS after discontinuity
-      if (m_pcmResyncTimestamp && inputPtsValid)
+      // Handle resync on first valid PTS after discontinuity, and on one the
+      // codec moved on purpose: that is no jitter to wait out
+      if ((m_pcmResyncTimestamp || audioframe.hasDiscontinuity) && inputPtsValid)
       {
         m_pcmOutputClock = inputPts;
         m_pcmResyncTimestamp = false;

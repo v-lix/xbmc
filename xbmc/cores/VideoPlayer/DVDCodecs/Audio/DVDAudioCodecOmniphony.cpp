@@ -740,6 +740,7 @@ void CDVDAudioCodecOmniphony::CHelper::Stop()
   m_acc.clear();
   m_ready = Rendered{};
   m_readyFrames = 0;
+  m_latency = 0;
 }
 
 bool CDVDAudioCodecOmniphony::CHelper::Send(uint8_t op, const void* payload, size_t len, double us)
@@ -821,6 +822,7 @@ bool CDVDAudioCodecOmniphony::CHelper::ParseFrames()
           std::memcpy(m_ready.pcm.data() + oldSize, h + OMNI_HDR_LEN, bytes);
           m_ready.frames.push_back(frames);
           m_ready.enginePts.push_back(pts);
+          m_ready.latency.push_back(m_latency);
           m_readyFrames += frames;
           produced = true;
         }
@@ -839,8 +841,15 @@ bool CDVDAudioCodecOmniphony::CHelper::ParseFrames()
       // the discarded timeline just as surely as its audio blocks do.
       if (m_resets && StringUtils::StartsWith(message, OMNI_RESET_MARK))
         --m_resets;
-      if (m_resets == 0 || !StringUtils::StartsWith(message, "stream "))
+      const bool stream = StringUtils::StartsWith(message, "stream ");
+      if (m_resets == 0 || !stream)
+      {
+        // For the blocks after it, not for those banked already.
+        std::string latency;
+        if (stream && OmniphonyStatusField(message, "latency", latency))
+          m_latency = std::strtoull(latency.c_str(), nullptr, 10);
         m_messages.emplace_back(std::move(message));
+      }
 
       off += OMNI_HDR_LEN + len;
     }
@@ -1086,11 +1095,13 @@ bool CDVDAudioCodecOmniphony::CHelper::Collect(Rendered& out, int timeoutMs)
     out.pcm.insert(out.pcm.end(), m_ready.pcm.begin(), m_ready.pcm.end());
     out.frames.insert(out.frames.end(), m_ready.frames.begin(), m_ready.frames.end());
     out.enginePts.insert(out.enginePts.end(), m_ready.enginePts.begin(), m_ready.enginePts.end());
+    out.latency.insert(out.latency.end(), m_ready.latency.begin(), m_ready.latency.end());
     // Emptied, not replaced: this happens several times a second and the
     // storage it has grown into is exactly the storage it needs next time.
     m_ready.pcm.clear();
     m_ready.frames.clear();
     m_ready.enginePts.clear();
+    m_ready.latency.clear();
     m_readyFrames = 0;
   }
   return !m_broken;
@@ -1133,6 +1144,7 @@ bool CDVDAudioCodecOmniphony::CHelper::Resync()
   m_ready.pcm.clear();
   m_ready.frames.clear();
   m_ready.enginePts.clear();
+  m_ready.latency.clear();
   m_readyFrames = 0;
   m_messages.clear();
 
@@ -1741,10 +1753,6 @@ bool CDVDAudioCodecOmniphony::StartHelper(CDVDStreamInfo& hints)
       open += "override_decode_thread=live\n";
   }
 
-  // A new helper reports its own delay, and until it has there is none: a
-  // room it renders is still loading.
-  m_latencyUs = 0.0;
-
   // A helper that has just started has been given nothing, has rendered
   // nothing, and its bridge is waiting for a header - whichever bridge it is.
   // A PCM stream's header went to the helper this one replaces, if any (a
@@ -2119,28 +2127,13 @@ OmniphonyOverrideAck OmniphonyReadOverrideAck(const std::string& ack)
 
 void CDVDAudioCodecOmniphony::ReadHrirReport(const std::string& msg)
 {
-  // "stream ... hrir=sofa brir=none latency=0 ...": one word each, ended by a
-  // space. A line without hrir=, anything but a stream report, changes
-  // nothing.
+  // "stream ... hrir=sofa brir=none ...": one word each, ended by a space. A
+  // line without hrir=, anything but a stream report, changes nothing.
   if (!StringUtils::StartsWith(msg, "stream "))
     return;
   std::string hrir;
   if (!OmniphonyStatusField(msg, "hrir", hrir))
     return;
-
-  // Samples at the rate the engine runs at, which is this stream's: a re-open
-  // at another rate is a new helper, which reports its own.
-  std::string latency;
-  if (OmniphonyStatusField(msg, "latency", latency))
-  {
-    const double us = OmniphonyLatencyUs(std::strtoull(latency.c_str(), nullptr, 10), m_rate);
-    if (us != m_latencyUs)
-    {
-      CLog::Log(LOGDEBUG, "CDVDAudioCodecOmniphony: the render is {} samples late ({:.0f} us)",
-                latency, us);
-      m_latencyUs = us;
-    }
-  }
 
   if (hrir != m_hrir)
   {
@@ -3231,10 +3224,10 @@ bool CDVDAudioCodecOmniphony::AddData(const DemuxPacket& packet)
    * discontinuity it turned out to be, and everything restarts the way a seek
    * restarts it.
    *
-   * The object path has nothing to restart. The engine "stays usable
-   * afterwards, so a host may drain and keep pushing" (orender_drain), and
-   * what is banked is still the audio that comes next. Only the flag goes, so
-   * that the stream's real end drains it again.
+   * The object path has nothing to restart. The engine and its decoder go on
+   * with what comes after a drain, and what is banked is still the audio that
+   * comes next. Only the flag goes, so that the stream's real end drains it
+   * again.
    */
   if (m_drained && packet.pData && packet.iSize > 0)
   {
@@ -3868,16 +3861,24 @@ void CDVDAudioCodecOmniphony::GetData(DVDAudioFrame& frame)
   // The engine's own timestamp, moved onto the demuxer's timeline. It counts
   // output samples, so consecutive blocks are exactly their duration apart and
   // nothing here has to accumulate anything - except where the source itself
-  // jumped, which the timeline hands over when the count gets there. Less the
-  // render's own delay, which is the one thing the count does not know: what
-  // comes out at a sample went in that much earlier - see m_latencyUs.
+  // jumped, which the timeline hands over when the count gets there. Less how
+  // late this block is, which is the one thing the count does not know - see
+  // CHelper::m_latency. In samples at the rate the engine runs at, which is
+  // this stream's: a re-open at another rate empties the bank.
   const double shift = m_timeline.Take(static_cast<double>(m_out.enginePts.front()));
   if (m_anchor != DVD_NOPTS_VALUE)
     m_anchor += shift;
+  const double latencyUs = OmniphonyLatencyUs(m_out.latency.front(), m_rate);
   frame.hasTimestamp = m_anchor != DVD_NOPTS_VALUE;
   frame.pts = frame.hasTimestamp
-                  ? m_anchor + static_cast<double>(m_out.enginePts.front()) - m_latencyUs
+                  ? m_anchor + static_cast<double>(m_out.enginePts.front()) - latencyUs
                   : static_cast<double>(DVD_NOPTS_VALUE);
+  // Where the delay changes, the timestamps step with it. CVideoPlayerAudio is
+  // told, because it smooths them (its LAV sync) and would take the step for
+  // jitter: followed 64 blocks later, or never when it is under 10 ms.
+  frame.hasDiscontinuity = latencyUs != m_latencyUs;
+  frame.discontinuityCorrection = latencyUs - m_latencyUs;
+  m_latencyUs = latencyUs;
 
   // A block is on its way out, so this codec is unambiguously the one being
   // heard - which is the condition PublishRenderInfo waits for. Every block
@@ -3888,6 +3889,7 @@ void CDVDAudioCodecOmniphony::GetData(DVDAudioFrame& frame)
   m_pcmConsumed += samples;
   m_out.frames.erase(m_out.frames.begin());
   m_out.enginePts.erase(m_out.enginePts.begin());
+  m_out.latency.erase(m_out.latency.begin());
 
   // Reclaim once the consumed head is worth moving, rather than on every block.
   if (m_pcmConsumed > (1u << 18))

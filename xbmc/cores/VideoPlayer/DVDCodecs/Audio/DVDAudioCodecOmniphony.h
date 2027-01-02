@@ -368,8 +368,8 @@ private:
     /*!
      * \brief Everything the helper has rendered and not yet been asked for.
      *
-     * One structure rather than three vectors passed side by side: GetData
-     * indexes all three in step and erases from the front of each, so a block
+     * One structure rather than four vectors passed side by side: GetData
+     * indexes all four in step and erases from the front of each, so a block
      * that lost its timestamp would take the front off an empty vector. Held
      * together, that cannot be expressed.
      */
@@ -378,6 +378,7 @@ private:
       std::vector<float> pcm; //!< interleaved stereo, oldest first
       std::vector<uint32_t> frames; //!< frames in each block
       std::vector<int64_t> enginePts; //!< engine microseconds, see \ref m_anchor
+      std::vector<uint64_t> latency; //!< in samples, see \ref m_latency
     };
 
     CHelper();
@@ -459,6 +460,18 @@ private:
     Rendered m_ready; //!< rendered and not yet collected
     size_t m_readyFrames{0};
     std::vector<std::string> m_messages;
+
+    /*!
+     * \brief How late the audio being parsed is, in samples.
+     *
+     * What comes out at a sample went in that much earlier: by the render,
+     * 4 ms at 48 kHz and 2.6 more once a room renders, and by the decoder,
+     * 25 ms more in DD+ with Atmos. The helper reports it ahead of the audio
+     * it is about, and each block keeps its own: it changes part-way through
+     * a stream, where a second or more of audio rendered before is still
+     * banked.
+     */
+    uint64_t m_latency{0};
 
     /*!
      * \brief Resets sent that the helper has not yet marked in its output.
@@ -627,9 +640,9 @@ private:
   //! \brief What the engine was handed, worded for the screen. Empty until the
   //! first frame has been decoded, which is the earliest it can be truthful.
   std::string InputDescription() const;
-  //! \brief Take the head model, the room's state and the render's latency
+  //! \brief Take the head model, the room's state and how the session renders
   //! from a helper status line that reports them - see \ref m_sofa and
-  //! \ref m_latencyUs.
+  //! \ref m_renderPath.
   void ReadHrirReport(const std::string& msg);
   /*!
    * \brief Prepare the chosen room again from the file it was prepared from,
@@ -927,15 +940,7 @@ private:
   //! \ref m_hrir is.
   std::string m_renderPath;
 
-  /*!
-   * \brief How late the render is, in microseconds, as the engine reports it.
-   *
-   * A room is convolved partly on short blocks, so what comes out at a sample
-   * went in 127 samples earlier - 2.6 ms at 48 kHz - once the room renders,
-   * and nothing while it loads. Taken off each block's timestamp where the
-   * engine's count becomes the player's, and nowhere else: \ref m_timeline
-   * works on the engine's count, which the delay does not move.
-   */
+  //! \brief How late the block handed over last was, in microseconds.
   double m_latencyUs{0.0};
   /*!
    * \brief Objects the stream is currently carrying, or -1 when it is not.
